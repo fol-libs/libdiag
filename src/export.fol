@@ -1,0 +1,631 @@
+// Zero-dependency RFC 8259 JSON, SARIF 2.1.0, and LSP 3.17 Diagnostic exporters.
+
+fun hex_digit_byte(n: int): u8 = {
+    if (n < 10) {
+        return .narrow(48 + n) || 48;
+    };
+    return .narrow(87 + n) || 97;
+};
+
+// RFC 8259 string escaping for quotes, backslashes, and all control bytes < 0x20.
+fun[exp] json_escape_str(s: str): str = {
+    var raw: vec[u8] = .str_bytes(s);
+    var n: int = .len(raw);
+    var[mut] out: vec[u8] = {};
+    out.reserve(n + 8);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = byte_to_int(raw[i]);
+        if (b == 34) {
+            out.push(92);
+            out.push(34);
+        } else if (b == 92) {
+            out.push(92);
+            out.push(92);
+        } else if (b == 8) {
+            out.push(92);
+            out.push(98);
+        } else if (b == 12) {
+            out.push(92);
+            out.push(102);
+        } else if (b == 10) {
+            out.push(92);
+            out.push(110);
+        } else if (b == 13) {
+            out.push(92);
+            out.push(114);
+        } else if (b == 9) {
+            out.push(92);
+            out.push(116);
+        } else if (b < 32) {
+            out.push(92);
+            out.push(117);
+            out.push(48);
+            out.push(48);
+            out.push(hex_digit_byte(b / 16));
+            out.push(hex_digit_byte(b % 16));
+        } else {
+            out.push(raw[i]);
+        };
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+fun json_q(s: str): str = {
+    return "\"" + json_escape_str(s) + "\"";
+};
+
+fun json_str_array(items[bor]: vec[str]): str = {
+    var n: int = .len(items);
+    var[mut] out: str = "[";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) {
+            out = out + ",";
+        };
+        out = out + json_q(items[i]);
+        i = i + 1;
+    };
+    return out + "]";
+};
+
+fun label_style_name(st[bor]: LabelStyle): str = {
+    when (st) {
+        is(LabelStyle::Primary) { return "primary"; }
+        is(LabelStyle::Secondary) { return "secondary"; }
+    };
+};
+
+fun export_label_json(lbl[bor]: Label, cache[bor]: SourceCache): str = {
+    var[mut] fname: str = "";
+    var[mut] s_off: int = lbl.span.start;
+    var[mut] e_off: int = lbl.span.end;
+    var[mut] s_line: int = 1;
+    var[mut] s_col: int = 1;
+    var[mut] e_line: int = 1;
+    var[mut] e_col: int = 1;
+    var wcfg: libunic::width::WidthConfig = libunic::width::default_config();
+    when (cache_get(cache, lbl.span.file_id)) {
+        on(f) {
+            fname = f.name;
+            var cl: Span = clamp_span([bor]f, lbl.span);
+            s_off = cl.start;
+            e_off = cl.end;
+            var p0: TextPos = byte_to_pos([bor]f, cl.start, DEFAULT_TAB_WIDTH, wcfg);
+            var p1: TextPos = byte_to_pos([bor]f, cl.end, DEFAULT_TAB_WIDTH, wcfg);
+            s_line = p0.line;
+            s_col = p0.col;
+            e_line = p1.line;
+            e_col = p1.col;
+        }
+        * {}
+    };
+    return "{\"style\":" + json_q(label_style_name([bor]lbl.style))
+    + ",\"message\":" + json_q(lbl.message)
+    + ",\"file_id\":" + std::fmt::int_to_str(lbl.span.file_id)
+    + ",\"file\":" + json_q(fname)
+    + ",\"start\":" + std::fmt::int_to_str(s_off)
+    + ",\"end\":" + std::fmt::int_to_str(e_off)
+    + ",\"start_line\":" + std::fmt::int_to_str(s_line)
+    + ",\"start_col\":" + std::fmt::int_to_str(s_col)
+    + ",\"end_line\":" + std::fmt::int_to_str(e_line)
+    + ",\"end_col\":" + std::fmt::int_to_str(e_col)
+    + "}";
+};
+
+fun export_labels_json(labels[bor]: vec[Label], cache[bor]: SourceCache): str = {
+    var n: int = .len(labels);
+    var[mut] out: str = "[";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) {
+            out = out + ",";
+        };
+        out = out + export_label_json([bor]labels[i], cache);
+        i = i + 1;
+    };
+    return out + "]";
+};
+
+fun export_fix_json(fix[bor]: FixSuggestion, cache[bor]: SourceCache): str = {
+    var[mut] edits_out: str = "[";
+    var ne: int = .len(fix.edits);
+    var[mut] i: int = 0;
+    while (i < ne) {
+        if (i > 0) {
+            edits_out = edits_out + ",";
+        };
+        var ed: TextEdit = fix.edits[i];
+        var[mut] fname: str = "";
+        when (cache_get(cache, ed.span.file_id)) {
+            on(f) { fname = f.name; }
+            * {}
+        };
+        edits_out = edits_out
+        + "{\"file_id\":" + std::fmt::int_to_str(ed.span.file_id)
+        + ",\"file\":" + json_q(fname)
+        + ",\"start\":" + std::fmt::int_to_str(ed.span.start)
+        + ",\"end\":" + std::fmt::int_to_str(ed.span.end)
+        + ",\"replacement\":" + json_q(ed.replacement)
+        + "}";
+        i = i + 1;
+    };
+    edits_out = edits_out + "]";
+    return "{\"message\":" + json_q(fix.message)
+    + ",\"applicability\":" + json_q(applicability_name([bor]fix.applicability))
+    + ",\"edits\":" + edits_out
+    + "}";
+};
+
+fun export_related_json(rel[bor]: RelatedDiag, cache[bor]: SourceCache): str = {
+    return "{\"severity\":" + json_q(severity_name([bor]rel.severity))
+    + ",\"code\":" + json_q(rel.code)
+    + ",\"message\":" + json_q(rel.message)
+    + ",\"doc_url\":" + json_q(rel.doc_url)
+    + ",\"labels\":" + export_labels_json([bor]rel.labels, cache)
+    + ",\"notes\":" + json_str_array([bor]rel.notes)
+    + ",\"helps\":" + json_str_array([bor]rel.helps)
+    + "}";
+};
+
+// Native libdiag JSON export.
+fun[exp] export_json(diag[bor]: Diagnostic, cache[bor]: SourceCache): str = {
+    var[mut] fixes_out: str = "[";
+    var nf: int = .len(diag.fixes);
+    var[mut] i: int = 0;
+    while (i < nf) {
+        if (i > 0) {
+            fixes_out = fixes_out + ",";
+        };
+        fixes_out = fixes_out + export_fix_json([bor]diag.fixes[i], cache);
+        i = i + 1;
+    };
+    fixes_out = fixes_out + "]";
+
+    var[mut] rel_out: str = "[";
+    var nr: int = .len(diag.related);
+    i = 0;
+    while (i < nr) {
+        if (i > 0) {
+            rel_out = rel_out + ",";
+        };
+        rel_out = rel_out + export_related_json([bor]diag.related[i], cache);
+        i = i + 1;
+    };
+    rel_out = rel_out + "]";
+
+    return "{\"severity\":" + json_q(severity_name([bor]diag.severity))
+    + ",\"code\":" + json_q(diag.code)
+    + ",\"message\":" + json_q(diag.message)
+    + ",\"doc_url\":" + json_q(diag.doc_url)
+    + ",\"labels\":" + export_labels_json([bor]diag.labels, cache)
+    + ",\"notes\":" + json_str_array([bor]diag.notes)
+    + ",\"helps\":" + json_str_array([bor]diag.helps)
+    + ",\"fixes\":" + fixes_out
+    + ",\"related\":" + rel_out
+    + "}";
+};
+
+fun[exp] export_report_json(rep[bor]: Report, cache[bor]: SourceCache): str = {
+    var n: int = .len(rep.diagnostics);
+    var[mut] out: str = "{\"version\":" + json_q(VERSION) + ",\"diagnostics\":[";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) {
+            out = out + ",";
+        };
+        out = out + export_json([bor]rep.diagnostics[i], cache);
+        i = i + 1;
+    };
+    return out + "]}";
+};
+
+// SARIF 2.1.0 helpers and exporter.
+fun sarif_level(sev[bor]: Severity): str = {
+    when (sev) {
+        is(Severity::Error) { return "error"; }
+        is(Severity::Warning) { return "warning"; }
+        * { return "note"; }
+    };
+};
+
+fun file_artifact_uri(file[bor]: SourceFile, default_uri: str): str = {
+    if (.len(file.uri) > 0) {
+        return file.uri;
+    };
+    if (.len(default_uri) > 0) {
+        return default_uri;
+    };
+    return file.name;
+};
+
+fun sarif_region_json(file[bor]: SourceFile, raw_sp: Span): str = {
+    var cl: Span = clamp_span(file, raw_sp);
+    var wcfg: libunic::width::WidthConfig = libunic::width::default_config();
+    var p0: TextPos = byte_to_pos(file, cl.start, DEFAULT_TAB_WIDTH, wcfg);
+    var p1: TextPos = byte_to_pos(file, cl.end, DEFAULT_TAB_WIDTH, wcfg);
+    return "{\"startLine\":" + std::fmt::int_to_str(p0.line)
+    + ",\"startColumn\":" + std::fmt::int_to_str(p0.col)
+    + ",\"endLine\":" + std::fmt::int_to_str(p1.line)
+    + ",\"endColumn\":" + std::fmt::int_to_str(p1.col)
+    + ",\"byteOffset\":" + std::fmt::int_to_str(cl.start)
+    + ",\"byteLength\":" + std::fmt::int_to_str(cl.end - cl.start)
+    + "}";
+};
+
+fun sarif_phys_loc_json(file[bor]: SourceFile, raw_sp: Span): str = {
+    return "{\"artifactLocation\":{\"uri\":" + json_q(file_artifact_uri(file, ""))
+    + "},\"region\":" + sarif_region_json(file, raw_sp)
+    + "}";
+};
+
+fun sarif_rules_json(rep[bor]: Report): str = {
+    var[mut] seen_ids: vec[str] = {};
+    var[mut] out: str = "[";
+    var[mut] count: int = 0;
+    var nd: int = .len(rep.diagnostics);
+    var[mut] i: int = 0;
+    while (i < nd) {
+        var code: str = rep.diagnostics[i].code;
+        if (.len(code) > 0) {
+            var[mut] dup: bol = false;
+            var[mut] j: int = 0;
+            while (j < .len(seen_ids)) {
+                if (seen_ids[j] == code) {
+                    dup = true;
+                    break;
+                };
+                j = j + 1;
+            };
+            if (not dup) {
+                seen_ids.push(code);
+                if (count > 0) {
+                    out = out + ",";
+                };
+                var[mut] entry: str = "{\"id\":" + json_q(code);
+                if (.len(rep.diagnostics[i].doc_url) > 0) {
+                    entry = entry + ",\"helpUri\":" + json_q(rep.diagnostics[i].doc_url);
+                };
+                entry = entry + "}";
+                out = out + entry;
+                count = count + 1;
+            };
+        };
+        i = i + 1;
+    };
+    return out + "]";
+};
+
+fun sarif_fixes_json(fixes[bor]: vec[FixSuggestion], cache[bor]: SourceCache): str = {
+    var nf: int = .len(fixes);
+    var[mut] out: str = "[";
+    var[mut] fi: int = 0;
+    while (fi < nf) {
+        if (fi > 0) {
+            out = out + ",";
+        };
+        var fix: FixSuggestion = fixes[fi];
+        var[mut] fids: vec[int] = {};
+        var ne: int = .len(fix.edits);
+        var[mut] ei: int = 0;
+        while (ei < ne) {
+            var fid: int = fix.edits[ei].span.file_id;
+            when (cache_get(cache, fid)) {
+                on(_) {
+                    if (not vec_int_contains([bor]fids, fid)) {
+                        fids.push(fid);
+                    };
+                }
+                * {}
+            };
+            ei = ei + 1;
+        };
+        var[mut] changes: str = "[";
+        var[mut] ci: int = 0;
+        while (ci < .len(fids)) {
+            when (cache_get(cache, fids[ci])) {
+                on(file) {
+                    if (ci > 0) {
+                        changes = changes + ",";
+                    };
+                    var[mut] reps: str = "[";
+                    var[mut] rc: int = 0;
+                    ei = 0;
+                    while (ei < ne) {
+                        if (fix.edits[ei].span.file_id == file.id) {
+                            if (rc > 0) {
+                                reps = reps + ",";
+                            };
+                            reps = reps + "{\"deletedRegion\":"
+                            + sarif_region_json([bor]file, fix.edits[ei].span)
+                            + ",\"insertedContent\":{\"text\":"
+                            + json_q(fix.edits[ei].replacement)
+                            + "}}";
+                            rc = rc + 1;
+                        };
+                        ei = ei + 1;
+                    };
+                    reps = reps + "]";
+                    changes = changes + "{\"artifactLocation\":{\"uri\":"
+                    + json_q(file_artifact_uri([bor]file, ""))
+                    + "},\"replacements\":" + reps + "}";
+                }
+                * {}
+            };
+            ci = ci + 1;
+        };
+        changes = changes + "]";
+        out = out + "{\"description\":{\"text\":" + json_q(fix.message)
+        + "},\"artifactChanges\":" + changes + "}";
+        fi = fi + 1;
+    };
+    return out + "]";
+};
+
+fun sarif_result_json(diag[bor]: Diagnostic, cache[bor]: SourceCache): str = {
+    var[mut] pri_idx: int = 0 - 1;
+    var nl: int = .len(diag.labels);
+    var[mut] i: int = 0;
+    while (i < nl) {
+        when (cache_get(cache, diag.labels[i].span.file_id)) {
+            on(_) {
+                if (label_style_tag([bor]diag.labels[i].style) == 0) {
+                    pri_idx = i;
+                    break;
+                };
+                if (pri_idx < 0) {
+                    pri_idx = i;
+                };
+            }
+            * {}
+        };
+        i = i + 1;
+    };
+
+    var[mut] locs: str = "[";
+    if (pri_idx >= 0) {
+        when (cache_get(cache, diag.labels[pri_idx].span.file_id)) {
+            on(f) {
+                locs = locs + "{\"physicalLocation\":" + sarif_phys_loc_json([bor]f, diag.labels[pri_idx].span) + "}";
+            }
+            * {}
+        };
+    };
+    locs = locs + "]";
+
+    var[mut] rels: str = "[";
+    var[mut] rel_id: int = 1;
+    i = 0;
+    while (i < nl) {
+        if (i != pri_idx) {
+            when (cache_get(cache, diag.labels[i].span.file_id)) {
+                on(f) {
+                    if (rel_id > 1) {
+                        rels = rels + ",";
+                    };
+                    var[mut] msg: str = diag.labels[i].message;
+                    if (.len(msg) == 0) {
+                        msg = diag.message;
+                    };
+                    rels = rels + "{\"id\":" + std::fmt::int_to_str(rel_id)
+                    + ",\"message\":{\"text\":" + json_q(msg)
+                    + "},\"physicalLocation\":" + sarif_phys_loc_json([bor]f, diag.labels[i].span)
+                    + "}";
+                    rel_id = rel_id + 1;
+                }
+                * {}
+            };
+        };
+        i = i + 1;
+    };
+    var nr: int = .len(diag.related);
+    var[mut] ri: int = 0;
+    while (ri < nr) {
+        var r: RelatedDiag = diag.related[ri];
+        var[mut] rli: int = 0;
+        while (rli < .len(r.labels)) {
+            when (cache_get(cache, r.labels[rli].span.file_id)) {
+                on(f) {
+                    if (rel_id > 1) {
+                        rels = rels + ",";
+                    };
+                    var[mut] rmsg: str = r.message;
+                    if (.len(r.labels[rli].message) > 0) {
+                        rmsg = r.message + ": " + r.labels[rli].message;
+                    };
+                    rels = rels + "{\"id\":" + std::fmt::int_to_str(rel_id)
+                    + ",\"message\":{\"text\":" + json_q(rmsg)
+                    + "},\"physicalLocation\":" + sarif_phys_loc_json([bor]f, r.labels[rli].span)
+                    + "}";
+                    rel_id = rel_id + 1;
+                }
+                * {}
+            };
+            rli = rli + 1;
+        };
+        ri = ri + 1;
+    };
+    rels = rels + "]";
+
+    var[mut] out: str = "{";
+    if (.len(diag.code) > 0) {
+        out = out + "\"ruleId\":" + json_q(diag.code) + ",";
+    };
+    out = out + "\"level\":" + json_q(sarif_level([bor]diag.severity))
+    + ",\"message\":{\"text\":" + json_q(diag.message) + "}"
+    + ",\"locations\":" + locs;
+    if (rel_id > 1) {
+        out = out + ",\"relatedLocations\":" + rels;
+    };
+    if (.len(diag.fixes) > 0) {
+        out = out + ",\"fixes\":" + sarif_fixes_json([bor]diag.fixes, cache);
+    };
+    return out + "}";
+};
+
+fun[exp] export_sarif(
+    rep[bor]: Report,
+    cache[bor]: SourceCache,
+    tool_name: str,
+    tool_version: str,
+    tool_uri: str
+): str = {
+    var[mut] driver: str = "{\"name\":" + json_q(tool_name) + ",\"version\":" + json_q(tool_version);
+    if (.len(tool_uri) > 0) {
+        driver = driver + ",\"informationUri\":" + json_q(tool_uri);
+    };
+    driver = driver + ",\"rules\":" + sarif_rules_json(rep) + "}";
+
+    var nd: int = .len(rep.diagnostics);
+    var[mut] results: str = "[";
+    var[mut] i: int = 0;
+    while (i < nd) {
+        if (i > 0) {
+            results = results + ",";
+        };
+        results = results + sarif_result_json([bor]rep.diagnostics[i], cache);
+        i = i + 1;
+    };
+    results = results + "]";
+
+    return "{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":"
+    + driver
+    + "},\"results\":"
+    + results
+    + "}]}";
+};
+
+// LSP 3.17 Diagnostic JSON exporter with 0-based lines and UTF-16 columns.
+fun lsp_range_json(file[bor]: SourceFile, raw_sp: Span): str = {
+    var cl: Span = clamp_span(file, raw_sp);
+    var wcfg: libunic::width::WidthConfig = libunic::width::default_config();
+    var p0: TextPos = byte_to_pos(file, cl.start, DEFAULT_TAB_WIDTH, wcfg);
+    var p1: TextPos = byte_to_pos(file, cl.end, DEFAULT_TAB_WIDTH, wcfg);
+    return "{\"start\":{\"line\":" + std::fmt::int_to_str(p0.line - 1)
+    + ",\"character\":" + std::fmt::int_to_str(p0.utf16_col)
+    + "},\"end\":{\"line\":" + std::fmt::int_to_str(p1.line - 1)
+    + ",\"character\":" + std::fmt::int_to_str(p1.utf16_col)
+    + "}}";
+};
+
+fun[exp] export_lsp_json(
+    diag[bor]: Diagnostic,
+    cache[bor]: SourceCache,
+    default_uri: str
+): str = {
+    var[mut] pri_idx: int = 0 - 1;
+    var nl: int = .len(diag.labels);
+    var[mut] i: int = 0;
+    while (i < nl) {
+        when (cache_get(cache, diag.labels[i].span.file_id)) {
+            on(_) {
+                if (label_style_tag([bor]diag.labels[i].style) == 0) {
+                    pri_idx = i;
+                    break;
+                };
+                if (pri_idx < 0) {
+                    pri_idx = i;
+                };
+            }
+            * {}
+        };
+        i = i + 1;
+    };
+
+    var[mut] range_s: str = "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}}";
+    if (pri_idx >= 0) {
+        when (cache_get(cache, diag.labels[pri_idx].span.file_id)) {
+            on(f) {
+                range_s = lsp_range_json([bor]f, diag.labels[pri_idx].span);
+            }
+            * {}
+        };
+    };
+
+    var sev_code: int = lsp_severity_code(severity_tag([bor]diag.severity));
+    var[mut] out: str = "{\"range\":" + range_s + ",\"severity\":" + std::fmt::int_to_str(sev_code);
+    if (.len(diag.code) > 0) {
+        out = out + ",\"code\":" + json_q(diag.code);
+    };
+    if (.len(diag.doc_url) > 0) {
+        out = out + ",\"codeDescription\":{\"href\":" + json_q(diag.doc_url) + "}";
+    };
+    out = out + ",\"message\":" + json_q(diag.message);
+
+    // Collect relatedInformation from secondary labels and related diagnostics.
+    var[mut] rel_s: str = "[";
+    var[mut] rc: int = 0;
+    i = 0;
+    while (i < nl) {
+        if (i != pri_idx) {
+            when (cache_get(cache, diag.labels[i].span.file_id)) {
+                on(f) {
+                    if (rc > 0) {
+                        rel_s = rel_s + ",";
+                    };
+                    var uri: str = file_artifact_uri([bor]f, default_uri);
+                    rel_s = rel_s + "{\"location\":{\"uri\":" + json_q(uri)
+                    + ",\"range\":" + lsp_range_json([bor]f, diag.labels[i].span)
+                    + "},\"message\":" + json_q(diag.labels[i].message)
+                    + "}";
+                    rc = rc + 1;
+                }
+                * {}
+            };
+        };
+        i = i + 1;
+    };
+    var nr: int = .len(diag.related);
+    var[mut] ri: int = 0;
+    while (ri < nr) {
+        var r: RelatedDiag = diag.related[ri];
+        var[mut] rli: int = 0;
+        while (rli < .len(r.labels)) {
+            when (cache_get(cache, r.labels[rli].span.file_id)) {
+                on(f) {
+                    if (rc > 0) {
+                        rel_s = rel_s + ",";
+                    };
+                    var uri: str = file_artifact_uri([bor]f, default_uri);
+                    var[mut] rmsg: str = r.message;
+                    if (.len(r.labels[rli].message) > 0) {
+                        rmsg = r.message + ": " + r.labels[rli].message;
+                    };
+                    rel_s = rel_s + "{\"location\":{\"uri\":" + json_q(uri)
+                    + ",\"range\":" + lsp_range_json([bor]f, r.labels[rli].span)
+                    + "},\"message\":" + json_q(rmsg)
+                    + "}";
+                    rc = rc + 1;
+                }
+                * {}
+            };
+            rli = rli + 1;
+        };
+        ri = ri + 1;
+    };
+    rel_s = rel_s + "]";
+    if (rc > 0) {
+        out = out + ",\"relatedInformation\":" + rel_s;
+    };
+
+    return out + "}";
+};
+
+fun[exp] export_report_lsp_json(
+    rep[bor]: Report,
+    cache[bor]: SourceCache,
+    default_uri: str
+): str = {
+    var n: int = .len(rep.diagnostics);
+    var[mut] out: str = "[";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) {
+            out = out + ",";
+        };
+        out = out + export_lsp_json([bor]rep.diagnostics[i], cache, default_uri);
+        i = i + 1;
+    };
+    return out + "]";
+};

@@ -1,0 +1,99 @@
+// Unit tests for env/TTY policy matrix, pipe/TTY formatting decoupling, and capped file loader.
+
+pro[] test_env_and_tty_policy_matrix(): int = {
+    var[mut] bad: int = 0;
+
+    // DiagMode and DIAG_STYLE resolution.
+    bad = bad + expect_true("DiagMode::Always draws rich even when not TTY", libdiag::resolve_diag_draw(libdiag::DiagMode::Always, "never", false));
+    bad = bad + expect_true("DiagMode::Never disables rich even on TTY", not libdiag::resolve_diag_draw(libdiag::DiagMode::Never, "always", true));
+    bad = bad + expect_true("DiagMode::Auto honors DIAG_STYLE=always/never then falls back to stderr TTY", libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "always", false) and not libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "never", true) and libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "", true) and not libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "", false));
+
+    // NO_COLOR always beats CLICOLOR_FORCE and FORCE_COLOR.
+    var p_no_color: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
+        "1", "", "1", "1", "xterm-256color", "truecolor", "", "", true, libcolr::OVERRIDE_AUTO
+    );
+    bad = bad + expect_true("NO_COLOR=1 beats CLICOLOR_FORCE=1 and FORCE_COLOR=1", not p_no_color.enabled);
+
+    // CLICOLOR=0 disables color on TTY unless forced.
+    var p_cli0: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
+        "", "0", "", "", "xterm-256color", "truecolor", "", "", true, libcolr::OVERRIDE_AUTO
+    );
+    bad = bad + expect_true("CLICOLOR=0 disables color on TTY", not p_cli0.enabled);
+
+    // TTY with truecolor enables color; non-TTY pipe disables color unless forced.
+    var p_tty: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
+        "", "", "", "", "xterm-256color", "truecolor", "", "", true, libcolr::OVERRIDE_AUTO
+    );
+    var p_pipe: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
+        "", "", "", "", "xterm-256color", "truecolor", "", "", false, libcolr::OVERRIDE_AUTO
+    );
+    var p_pipe_force: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
+        "", "", "1", "", "xterm-256color", "truecolor", "", "", false, libcolr::OVERRIDE_AUTO
+    );
+    bad = bad + expect_true("TTY truecolor enables color, pipe disables, CLICOLOR_FORCE enables policy", p_tty.enabled and p_tty.profile == libcolr::PROFILE_TRUECOLOR and not p_pipe.enabled and p_pipe_force.enabled);
+
+    // Decoupling: box without color under NO_COLOR; plain one-liner on pipe even when CLICOLOR_FORCE=1.
+    var cache: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "app.fol", "let x = bad;");
+    var diag: libdiag::Diagnostic = libdiag::diag_error("undefined ident")
+    .with_code("E001")
+    .with_primary(libdiag::span_new(0, 8, 11), "not found");
+    var cfg: libdiag::RenderConfig = libdiag::render_config_default();
+
+    var env_tty_nocolor: libdiag::DiagEnv = { draw_rich = true, color_policy = p_no_color };
+    var out_tty_nocolor: str = libdiag::format_for_env([bor]diag, [bor]cache, [bor]cfg, [bor]env_tty_nocolor);
+    bad = bad + expect_true("TTY + NO_COLOR draws rich box with ZERO ANSI escapes", std::strn::contains(out_tty_nocolor, "╭─[ app.fol:1:9 ]") and libcolr::strip_ansi(out_tty_nocolor) == out_tty_nocolor);
+
+    var env_pipe_forced: libdiag::DiagEnv = { draw_rich = false, color_policy = p_pipe_force };
+    var out_pipe_forced: str = libdiag::format_for_env([bor]diag, [bor]cache, [bor]cfg, [bor]env_pipe_forced);
+    bad = bad + expect_true("pipe (draw_rich=false) emits plain one-liner with ZERO ANSI even with CLICOLOR_FORCE", out_pipe_forced == "app.fol:1:9: error[E001]: undefined ident\n" and libcolr::strip_ansi(out_pipe_forced) == out_pipe_forced);
+
+    return bad;
+};
+
+pro[] load_err_kind(cache[mut, bor]: libdiag::SourceCache, path: str, cap: int, want: libdiag::DiagErrorKind): bol = {
+    var _id: int = libdiag::load_file_capped(cache, path, cap) || on(e) {
+        return libdiag::diag_error_kind_eq([bor]e.kind, [bor]want);
+    };
+    return false;
+};
+
+pro[] test_load_file_capped(): int = {
+    var[mut] bad: int = 0;
+    var[mut] cache: libdiag::SourceCache = libdiag::cache_new();
+
+    // Missing file -> FileReadFailed.
+    bad = bad + expect_true("missing file reports FileReadFailed", load_err_kind([mut, bor]cache, "/tmp/libdiag-does-not-exist-987654.fol", 1024, libdiag::DiagErrorKind::FileReadFailed));
+
+    // Valid UTF-8 file loads cleanly.
+    var p_ok: str = std::fs::temp_path("libdiag-ok-");
+    var _w_ok: int = std::fs::write_file(p_ok, "hello\nworld\n");
+    var loaded_id: int = libdiag::load_file_capped([mut, bor]cache, p_ok, 1024) || on(_) { 0 - 1 };
+    var[mut] ok_text: bol = false;
+    when (libdiag::cache_get([bor]cache, loaded_id)) {
+        on(f) { ok_text = f.text == "hello\nworld\n" and libdiag::file_line_count([bor]f) == 3; }
+        * {}
+    };
+    bad = bad + expect_true("valid UTF-8 file loads under cap", loaded_id == 0 and ok_text);
+
+    // Oversized file -> FileTooLarge.
+    bad = bad + expect_true("oversized file reports FileTooLarge", load_err_kind([mut, bor]cache, p_ok, 5, libdiag::DiagErrorKind::FileTooLarge));
+    var _rm_ok: int = .remove_file(p_ok);
+
+    // Invalid UTF-8 bytes -> InvalidUtf8File.
+    var p_bad: str = std::fs::temp_path("libdiag-badutf8-");
+    var h_bad: int = std::fs::open_write(p_bad);
+    var raw_bad: vec[u8] = { 65, 255, 254, 66 };
+    var _wb: int = std::fs::write_chunk(h_bad, [mov]raw_bad);
+    var _cb: int = std::fs::close(h_bad);
+    bad = bad + expect_true("invalid UTF-8 file reports InvalidUtf8File", load_err_kind([mut, bor]cache, p_bad, 1024, libdiag::DiagErrorKind::InvalidUtf8File));
+    var _rm_bad: int = .remove_file(p_bad);
+
+    return bad;
+};
+
+pro[] run_os_policy_tests(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + test_env_and_tty_policy_matrix();
+    bad = bad + test_load_file_capped();
+    return bad;
+};

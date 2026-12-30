@@ -1,0 +1,63 @@
+// Unit tests for RFC 8259 JSON escaping, native JSON, SARIF 2.1.0, and LSP 3.17 exporters.
+
+pro[] test_json_escape_and_native_export(): int = {
+    var[mut] bad: int = 0;
+
+    var raw_ctrl: vec[u8] = { 34, 92, 10, 13, 9, 8, 12, 27, 0, 65 };
+    var ctrl_s: str = .str_from_bytes(raw_ctrl);
+    var esc: str = libdiag::json_escape_str(ctrl_s);
+    bad = bad + expect_true("json_escape_str handles quotes, backslash, whitespace, ESC, NUL", esc == "\\\"\\\\\\n\\r\\t\\b\\f\\u001b\\u0000A");
+
+    var cache: libdiag::SourceCache = libdiag::cache_add_with_uri(
+        libdiag::cache_new(),
+        "calc.fol",
+        "file:///ws/calc.fol",
+        "aé中🚀z\nmtu_size = 1400\n"
+    );
+    var fix: libdiag::FixSuggestion = libdiag::fix_single(
+        "rename to mtu",
+        libdiag::Applicability::MachineApplicable,
+        libdiag::span_new(0, 12, 20),
+        "mtu"
+    );
+    var rel: libdiag::RelatedDiag = libdiag::related_new(libdiag::Severity::Note, "see prior line")
+    .with_label(libdiag::label_primary(libdiag::span_new(0, 0, 1), "here"));
+    var d1: libdiag::Diagnostic = libdiag::diag_error("bad \"token\"")
+    .with_code("E0308")
+    .with_doc_url("https://fol.dev/E0308")
+    .with_primary(libdiag::span_new(0, 6, 10), "rocket emoji")
+    .with_secondary(libdiag::span_new(0, 10, 11), "trailing z")
+    .with_note("unicode note")
+    .with_help("use ascii")
+    .with_fix(fix)
+    .with_related(rel);
+    var d2: libdiag::Diagnostic = libdiag::diag_warning("second E0308 warning")
+    .with_code("E0308")
+    .with_primary(libdiag::span_new(0, 12, 20), "old key");
+    var d3: libdiag::Diagnostic = libdiag::diag_advice("style tip")
+    .with_code("A001")
+    .with_primary(libdiag::span_new(0, 12, 15), "advice");
+    var rep: libdiag::Report = libdiag::report_new().push_diag(d1).push_diag(d2).push_diag(d3);
+
+    var j_single: str = libdiag::export_json([bor]d1, [bor]cache);
+    var j_rep: str = libdiag::export_report_json([bor]rep, [bor]cache);
+    bad = bad + expect_true("export_json emits escaped message, labels, fixes, and related", std::strn::contains(j_single, "\"severity\":\"error\"") and std::strn::contains(j_single, "\"code\":\"E0308\"") and std::strn::contains(j_single, "\"message\":\"bad \\\"token\\\"\"") and std::strn::contains(j_single, "\"applicability\":\"machine-applicable\"") and std::strn::contains(j_single, "\"related\":["));
+    bad = bad + expect_true("export_report_json wraps diagnostics array with version", std::strn::contains(j_rep, "\"version\":\"0.1.0\"") and std::strn::contains(j_rep, "\"diagnostics\":["));
+
+    // SARIF 2.1.0 verification: schema, deduplicated rules, levels, relatedLocations, fixes.
+    var sarif: str = libdiag::export_sarif([bor]rep, [bor]cache, "libdiag-test", "0.1.0", "https://fol.dev");
+    bad = bad + expect_true("SARIF 2.1.0 emits schema, version, tool driver, and deduplicated rules", std::strn::contains(sarif, "\"version\":\"2.1.0\"") and std::strn::contains(sarif, "sarif-2.1.0.json") and std::strn::contains(sarif, "\"rules\":[{\"id\":\"E0308\",\"helpUri\":\"https://fol.dev/E0308\"},{\"id\":\"A001\"}]"));
+    bad = bad + expect_true("SARIF 2.1.0 maps severity levels, byteOffset/byteLength, relatedLocations, and fixes", std::strn::contains(sarif, "\"level\":\"error\"") and std::strn::contains(sarif, "\"level\":\"warning\"") and std::strn::contains(sarif, "\"level\":\"note\"") and std::strn::contains(sarif, "\"byteOffset\":6,\"byteLength\":4") and std::strn::contains(sarif, "\"relatedLocations\":[") and std::strn::contains(sarif, "\"fixes\":[{\"description\":{\"text\":\"rename to mtu\"}"));
+
+    // LSP 3.17 verification: 0-based lines, UTF-16 character offsets for 🚀 (start=3, end=5), severities 1..4.
+    var lsp1: str = libdiag::export_lsp_json([bor]d1, [bor]cache, "file:///fallback");
+    var lsp_rep: str = libdiag::export_report_lsp_json([bor]rep, [bor]cache, "file:///fallback");
+    bad = bad + expect_true("LSP 3.17 computes exact 0-based UTF-16 range (3..5) for surrogate pair 🚀", std::strn::contains(lsp1, "\"range\":{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":5}}") and std::strn::contains(lsp1, "\"severity\":1") and std::strn::contains(lsp1, "\"codeDescription\":{\"href\":\"https://fol.dev/E0308\"}") and std::strn::contains(lsp1, "\"relatedInformation\":["));
+    bad = bad + expect_true("LSP 3.17 report maps Error=1, Warning=2, Advice=4", std::strn::contains(lsp_rep, "\"severity\":1") and std::strn::contains(lsp_rep, "\"severity\":2") and std::strn::contains(lsp_rep, "\"severity\":4"));
+
+    return bad;
+};
+
+pro[] run_export_tests(): int = {
+    return test_json_escape_and_native_export();
+};

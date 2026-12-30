@@ -1,0 +1,225 @@
+// Hosted OS shell: stderr TTY/env policy resolution, capped UTF-8 file loading, and stderr emission.
+
+typ[exp] DiagEnv: rec = {
+    draw_rich: bol,
+    color_policy: libcolr::ColorPolicy,
+};
+
+// Decide whether to draw rich boxes independently of color policy.
+fun[exp] resolve_diag_draw(mode: DiagMode, diag_style_env: str, stderr_is_tty: bol): bol = {
+    when (mode) {
+        is(DiagMode::Always) { return true; }
+        is(DiagMode::Never) { return false; }
+        is(DiagMode::Auto) {
+            var style_low: str = std::strn::to_lower(std::strn::trim(diag_style_env));
+            if (style_low == "always") {
+                return true;
+            };
+            if (style_low == "never") {
+                return false;
+            };
+            return stderr_is_tty;
+        }
+    };
+};
+
+// Evaluate color policy with strict NO_COLOR precedence over CLICOLOR_FORCE and FORCE_COLOR.
+pro[exp] resolve_diag_policy_from_env(
+    no_color: str,
+    clicolor: str,
+    clicolor_force: str,
+    force_color: str,
+    term_val: str,
+    colorterm: str,
+    term_ext_osc: str,
+    no_osc44: str,
+    stderr_is_tty: bol,
+    override_mode: int
+): libcolr::ColorPolicy = {
+    if (.len(no_color) > 0) {
+        return libcolr::policy_plain();
+    };
+    return libcolr::detect_policy_from_env(
+        no_color,
+        clicolor,
+        clicolor_force,
+        force_color,
+        term_val,
+        colorterm,
+        term_ext_osc,
+        no_osc44,
+        stderr_is_tty,
+        override_mode
+    );
+};
+
+// Detect live stderr drawing and color policy from process environment and fd 2.
+pro[exp] detect_diag_env(mode: DiagMode): DiagEnv = {
+    var is_tty: bol = std::term::isatty(2);
+    var draw: bol = resolve_diag_draw(mode, std::os::env("DIAG_STYLE"), is_tty);
+    var pol: libcolr::ColorPolicy = resolve_diag_policy_from_env(
+        std::os::env("NO_COLOR"),
+        std::os::env("CLICOLOR"),
+        std::os::env("CLICOLOR_FORCE"),
+        std::os::env("FORCE_COLOR"),
+        std::os::env("TERM"),
+        std::os::env("COLORTERM"),
+        std::os::env("TERM_EXT_OSC"),
+        std::os::env("NO_OSC44XXX"),
+        is_tty,
+        libcolr::OVERRIDE_AUTO
+    );
+    return {
+        draw_rich = draw,
+        color_policy = pol,
+    };
+};
+
+// Load a UTF-8 file into cache with a hard byte cap (default DEFAULT_MAX_FILE_BYTES).
+pro[exp] load_file_capped(cache[mut, bor]: SourceCache, path: str, max_bytes: int): int / DiagError = {
+    var[mut] cap: int = max_bytes;
+    if (cap <= 0) {
+        cap = DEFAULT_MAX_FILE_BYTES;
+    };
+    var handle: int = std::fs::open_read(path);
+    if (handle < 0) {
+        report diag_error_new(DiagErrorKind::FileReadFailed, "failed to open file: " + path, 0);
+    };
+    var st_raw: vec[int] = std::fs::fstat(handle);
+    if (.len(st_raw) >= 13) {
+        var st: std::fs::Stat = std::fs::stat_from_vec(st_raw);
+        if (std::fs::is_dir_mode(st.mode)) {
+            var _cd: int = std::fs::close(handle);
+            report diag_error_new(DiagErrorKind::FileReadFailed, "path is a directory: " + path, 0);
+        };
+        if (st.size > cap) {
+            var _cs: int = std::fs::close(handle);
+            report diag_error_new(DiagErrorKind::FileTooLarge, "file exceeds byte limit: " + path, st.size);
+        };
+    };
+
+    var[mut] raw: vec[u8] = {};
+    var[mut] chunk_sz: int = 8192;
+    var[mut] reading: bol = true;
+    while (reading) {
+        var rem_allow: int = (cap + 1) - .len(raw);
+        var[mut] want: int = chunk_sz;
+        if (rem_allow < want) {
+            want = rem_allow;
+        };
+        if (want <= 0) {
+            var _c1: int = std::fs::close(handle);
+            report diag_error_new(DiagErrorKind::FileTooLarge, "file exceeds byte limit: " + path, .len(raw));
+        };
+        var piece: vec[u8] = std::fs::read_chunk(handle, want);
+        var plen: int = .len(piece);
+        if (plen == 0) {
+            reading = false;
+        } else {
+            var[mut] i: int = 0;
+            while (i < plen) {
+                raw.push(piece[i]);
+                i = i + 1;
+            };
+            if (.len(raw) > cap) {
+                var _c2: int = std::fs::close(handle);
+                report diag_error_new(DiagErrorKind::FileTooLarge, "file exceeds byte limit: " + path, .len(raw));
+            };
+        };
+    };
+    var _cl: int = std::fs::close(handle);
+
+    if (not libunic::utf8::is_valid([bor]raw)) {
+        report diag_error_new(DiagErrorKind::InvalidUtf8File, "file is not valid UTF-8: " + path, 0);
+    };
+
+    var id: int = .len(cache.files);
+    var starts: vec[int] = build_line_starts([bor]raw);
+    var text: str = .str_from_bytes(libunic::utf8::slice_bytes([bor]raw, 0, .len(raw)));
+    var sf: SourceFile = {
+        id = id,
+        name = path,
+        uri = "",
+        text = text,
+        bytes = [mov]raw,
+        line_starts = [mov]starts,
+    };
+    cache.files.push([mov]sf);
+    return id;
+};
+
+// Format diagnostic for a resolved DiagEnv (plain transport when draw_rich is false).
+pro[exp] format_for_env(
+    diag[bor]: Diagnostic,
+    cache[bor]: SourceCache,
+    cfg[bor]: RenderConfig,
+    env[bor]: DiagEnv
+): str = {
+    if (not env.draw_rich) {
+        return render_transport(diag, cache) + "\n";
+    };
+    return render_styled(diag, cache, cfg, [bor]env.color_policy) + "\n";
+};
+
+pro[exp] format_report_for_env(
+    rep[bor]: Report,
+    cache[bor]: SourceCache,
+    cfg[bor]: RenderConfig,
+    env[bor]: DiagEnv
+): str = {
+    if (.len(rep.diagnostics) == 0) {
+        return "";
+    };
+    if (not env.draw_rich) {
+        return render_report_transport(rep, cache) + "\n";
+    };
+    return render_report_styled(rep, cache, cfg, [bor]env.color_policy) + "\n";
+};
+
+// Emit diagnostic(s) directly to stderr respecting TTY/env policy.
+pro[exp] emit_stderr(
+    diag[bor]: Diagnostic,
+    cache[bor]: SourceCache,
+    cfg[bor]: RenderConfig,
+    mode: DiagMode
+): bol = {
+    var env: DiagEnv = detect_diag_env(mode);
+    var out: str = format_for_env(diag, cache, cfg, [bor]env);
+    var _w: str = std::io::write_err(out);
+    return true;
+};
+
+pro[exp] emit_report_stderr(
+    rep[bor]: Report,
+    cache[bor]: SourceCache,
+    cfg[bor]: RenderConfig,
+    mode: DiagMode
+): bol = {
+    var env: DiagEnv = detect_diag_env(mode);
+    var out: str = format_report_for_env(rep, cache, cfg, [bor]env);
+    if (.len(out) > 0) {
+        var _w: str = std::io::write_err(out);
+    };
+    return true;
+};
+
+pro[exp] emit_snapshot_stderr(
+    snap[bor]: Snapshot,
+    word_idx: int,
+    transport_line: str,
+    source_name: str,
+    label_msg: str,
+    help_opt: opt[str],
+    mode: DiagMode
+): bol = {
+    when (snapshot_diag(snap, word_idx, transport_line, label_msg, help_opt)) {
+        on(diag) {
+            var cache: SourceCache = snapshot_to_cache(snap, source_name);
+            var cfg: RenderConfig = render_config_transport_first();
+            return emit_stderr([bor]diag, [bor]cache, [bor]cfg, mode);
+        }
+        * {
+            return false;
+        }
+    };
+};

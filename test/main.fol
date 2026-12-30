@@ -129,6 +129,8 @@ pro[] main(): int = {
     bad = bad + run_layout_golden_tests();
     bad = bad + run_theme_and_ansi_tests();
     bad = bad + run_adversarial_tests();
+    bad = bad + run_export_tests();
+    bad = bad + run_os_policy_tests();
 
     std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
     return bad;
