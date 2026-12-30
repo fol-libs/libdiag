@@ -1,0 +1,102 @@
+// Unit tests for argv Snapshot spans, flag-cluster lookup, and config/script line helpers.
+
+fun opt_span_eq(v: opt[libdiag::Span], start: int, end: int): bol = {
+    when (v) {
+        on(sp) { return sp.file_id == 0 and sp.start == start and sp.end == end; }
+        * { return false; }
+    };
+};
+
+fun opt_span_is_nil(v: opt[libdiag::Span]): bol = {
+    when (v) {
+        on(_) { return false; }
+        * { return true; }
+    };
+};
+
+pro[] test_snapshot_words_and_flags(): int = {
+    var[mut] bad: int = 0;
+
+    var empty_w: vec[str] = {};
+    var s_empty: libdiag::Snapshot = libdiag::snapshot_of([bor]empty_w);
+    bad = bad + expect_true("empty snapshot has len 0 and empty text", libdiag::snapshot_is_empty([bor]s_empty) and libdiag::snapshot_len([bor]s_empty) == 0 and libdiag::snapshot_text([bor]s_empty) == "");
+
+    var single_w: vec[str] = { "oslo" };
+    var s_one: libdiag::Snapshot = libdiag::snapshot_of([bor]single_w);
+    bad = bad + expect_true("single word snapshot span", libdiag::snapshot_len([bor]s_one) == 1 and opt_span_eq(libdiag::span_of([bor]s_one, 0), 0, 4));
+
+    var words: vec[str] = { "ulimit", "-aZ", "--verbose", "foo", "--", "-Z", "bar" };
+    var snap: libdiag::Snapshot = libdiag::snapshot_of([bor]words);
+    bad = bad + expect_true("snapshot text joins words with single spaces", libdiag::snapshot_text([bor]snap) == "ulimit -aZ --verbose foo -- -Z bar");
+    bad = bad + expect_true("index_of finds first match and nil on missing", opt_int_eq(libdiag::index_of([bor]snap, "-aZ"), 1) and opt_int_is_nil(libdiag::index_of([bor]snap, "missing")));
+
+    // Positional args skip argv[0] and flags before `--`, include args after `--`.
+    bad = bad + expect_true("index_of_positional skips flags and respects --", opt_int_eq(libdiag::index_of_positional([bor]snap, 0), 3) and opt_int_eq(libdiag::index_of_positional([bor]snap, 1), 5) and opt_int_eq(libdiag::index_of_positional([bor]snap, 2), 6) and opt_int_is_nil(libdiag::index_of_positional([bor]snap, 3)));
+
+    // Short flag char inside -aZ resolves to byte [9, 10).
+    bad = bad + expect_true("index_of_flag_char finds Z inside -aZ", opt_span_eq(libdiag::index_of_flag_char([bor]snap, "Z"), 9, 10));
+
+    // Ignore --long, lone -, and anything after `--`.
+    var words2: vec[str] = { "cmd", "--Zflag", "-", "--", "-Z" };
+    var snap2: libdiag::Snapshot = libdiag::snapshot_of([bor]words2);
+    bad = bad + expect_true("index_of_flag_char ignores --long, lone -, and post --", opt_span_is_nil(libdiag::index_of_flag_char([bor]snap2, "Z")));
+    bad = bad + expect_true("lone - counts as positional 0", opt_int_eq(libdiag::index_of_positional([bor]snap2, 0), 2));
+
+    // Sub-word spans (cols a,b,nmae -> nmae) and invalid range fallback.
+    var sub_w: vec[str] = { "cols", "a,b,nmae" };
+    var s_sub: libdiag::Snapshot = libdiag::snapshot_of([bor]sub_w);
+    bad = bad + expect_true("span_within targets exact sub-word range", opt_span_eq(libdiag::span_within([bor]s_sub, 1, 4, 8), 9, 13));
+    bad = bad + expect_true("span_within invalid/empty/OOB falls back to full word", opt_span_eq(libdiag::span_within([bor]s_sub, 1, 5, 5), 5, 13) and opt_span_eq(libdiag::span_within([bor]s_sub, 1, 6, 2), 5, 13) and opt_span_eq(libdiag::span_within([bor]s_sub, 1, 0, 99), 5, 13));
+    bad = bad + expect_true("span_of and span_within return nil for OOB word_idx", opt_span_is_nil(libdiag::span_of([bor]s_sub, 9)) and opt_span_is_nil(libdiag::span_within([bor]s_sub, 0 - 1, 0, 2)));
+
+    // snapshot_to_cache creates single-file cache at id 0.
+    var sc: libdiag::SourceCache = libdiag::snapshot_to_cache([bor]s_sub, "cols");
+    var[mut] cache_ok: bol = false;
+    when (libdiag::cache_get([bor]sc, 0)) {
+        on(f) {
+            cache_ok = f.name == "cols" and f.text == "cols a,b,nmae";
+        }
+        * {}
+    };
+    bad = bad + expect_true("snapshot_to_cache populates file 0", libdiag::cache_len([bor]sc) == 1 and cache_ok);
+
+    return bad;
+};
+
+pro[] test_line_helpers(): int = {
+    var[mut] bad: int = 0;
+
+    var src: str = "first line\n  \t  local x = bad_call(1)\n    \n";
+    var cache: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "init.lua", src);
+    when (libdiag::cache_get([bor]cache, 0)) {
+        on(f) {
+            var[mut] lit_ok: bol = false;
+            when (libdiag::find_literal_in_line([bor]f, 2, "bad_call")) {
+                on(sp) {
+                    lit_ok = libunic::utf8::slice_str([bor]f.bytes, sp.start, sp.end) == "bad_call";
+                }
+                * {}
+            };
+            bad = bad + expect_true("find_literal_in_line locates exact span", lit_ok);
+            bad = bad + expect_true("find_literal_in_line returns nil on miss or empty needle", opt_span_is_nil(libdiag::find_literal_in_line([bor]f, 2, "missing")) and opt_span_is_nil(libdiag::find_literal_in_line([bor]f, 2, "")) and opt_span_is_nil(libdiag::find_literal_in_line([bor]f, 99, "first")));
+
+            var lspan: libdiag::Span = libdiag::line_content_span([bor]f, 2);
+            bad = bad + expect_true("line_content_span skips leading spaces and tabs", libunic::utf8::slice_str([bor]f.bytes, lspan.start, lspan.end) == "local x = bad_call(1)");
+
+            var ws_span: libdiag::Span = libdiag::line_content_span([bor]f, 3);
+            bad = bad + expect_true("line_content_span on whitespace-only line is zero-width at line end", ws_span.start == ws_span.end);
+        }
+        * {
+            bad = bad + expect_true("init.lua present", false);
+        }
+    };
+
+    return bad;
+};
+
+pro[] run_snapshot_tests(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + test_snapshot_words_and_flags();
+    bad = bad + test_line_helpers();
+    return bad;
+};

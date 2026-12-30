@@ -1,0 +1,382 @@
+// Multi-file source cache, line indexing, UTF-8/UTF-16/display-column projection.
+
+typ[exp] SourceFile: rec = {
+    id: int,
+    name: str,
+    uri: str,
+    text: str,
+    bytes: vec[u8],
+    line_starts: vec[int],
+};
+
+typ[exp] SourceCache: rec = {
+    files: vec[SourceFile],
+};
+
+// Sanitized display line ready for gutter rendering.
+typ[exp] DisplayLine: rec = {
+    line_no: int,
+    byte_start: int,
+    byte_end: int,
+    rendered: str,
+    total_cols: int,
+};
+
+fun byte_to_int(b: u8): int = {
+    var x: int = .widen(b);
+    return x;
+};
+
+// Build sorted 0-based byte offsets of each line start for LF, CRLF, and CR.
+fun build_line_starts(bytes[bor]: vec[u8]): vec[int] = {
+    var n: int = .len(bytes);
+    var[mut] starts: vec[int] = { 0 };
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = byte_to_int(bytes[i]);
+        if (b == 13) {
+            if (i + 1 < n and byte_to_int(bytes[i + 1]) == 10) {
+                i = i + 2;
+            } else {
+                i = i + 1;
+            };
+            starts.push(i);
+        } else if (b == 10) {
+            i = i + 1;
+            starts.push(i);
+        } else {
+            i = i + 1;
+        };
+    };
+    return starts;
+};
+
+fun normalize_tab_width(tab_width: int): int = {
+    if (tab_width <= 0) {
+        return DEFAULT_TAB_WIDTH;
+    };
+    return tab_width;
+};
+
+fun is_neutralized_control(cp: u32): bol = {
+    if (cp == 9) {
+        return false;
+    };
+    return libunic::props::is_control(cp);
+};
+
+// Advance display column for a single grapheme cluster using shared tab and control rules.
+fun step_grapheme_cols(
+    bytes[bor]: vec[u8],
+    g[bor]: libunic::grapheme::GraphemeSpan,
+    col: int,
+    tw: int,
+    wcfg: libunic::width::WidthConfig
+): int = {
+    if (g.cp_count == 1 and g.first_cp == 9) {
+        return next_tab_stop(col, tw);
+    };
+    if (is_neutralized_control(g.first_cp)) {
+        return col + 1;
+    };
+    var gw: int = libunic::width::grapheme_width_with(bytes, g, wcfg);
+    if (gw < 0) {
+        return col;
+    };
+    return col + gw;
+};
+
+// SourceCache operations.
+fun[exp] cache_new(): SourceCache = {
+    return { files = {} };
+};
+
+fun[exp] cache_add_with_uri(cache: SourceCache, name: str, uri: str, text: str): SourceCache = {
+    var[mut] files: vec[SourceFile] = cache.files;
+    var id: int = .len(files);
+    var raw: vec[u8] = .str_bytes(text);
+    var starts: vec[int] = build_line_starts([bor]raw);
+    var sf: SourceFile = {
+        id = id,
+        name = name,
+        uri = uri,
+        text = text,
+        bytes = [mov]raw,
+        line_starts = [mov]starts,
+    };
+    files.push([mov]sf);
+    return { files = [mov]files };
+};
+
+fun[exp] cache_add(cache: SourceCache, name: str, text: str): SourceCache = {
+    return cache_add_with_uri(cache, name, "", text);
+};
+
+fun[exp] cache_len(cache[bor]: SourceCache): int = {
+    return .len(cache.files);
+};
+
+fun[exp] cache_last_id(cache[bor]: SourceCache): int = {
+    return .len(cache.files) - 1;
+};
+
+fun[exp] cache_get(cache[bor]: SourceCache, file_id: int): opt[SourceFile] = {
+    if (file_id < 0 or file_id >= .len(cache.files)) {
+        return nil;
+    };
+    return cache.files[file_id];
+};
+
+fun[exp] cache_find_by_name(cache[bor]: SourceCache, name: str): opt[int] = {
+    var n: int = .len(cache.files);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (cache.files[i].name == name) {
+            return cache.files[i].id;
+        };
+        i = i + 1;
+    };
+    return nil;
+};
+
+// Safe UTF-8 boundary and span clamping helpers.
+fun[exp] floor_char_boundary(bytes[bor]: vec[u8], pos: int): int = {
+    var n: int = .len(bytes);
+    var[mut] p: int = clamp_offset(pos, n);
+    while (p > 0 and not libunic::utf8::is_char_boundary(bytes, p)) {
+        p = p - 1;
+    };
+    return p;
+};
+
+fun[exp] ceil_char_boundary(bytes[bor]: vec[u8], pos: int): int = {
+    var n: int = .len(bytes);
+    var[mut] p: int = clamp_offset(pos, n);
+    while (p < n and not libunic::utf8::is_char_boundary(bytes, p)) {
+        p = p + 1;
+    };
+    return p;
+};
+
+fun[exp] clamp_span(file[bor]: SourceFile, sp: Span): Span = {
+    var n: int = .len(file.bytes);
+    var lo_raw: int = span_norm_lo(sp.start, sp.end, n);
+    var hi_raw: int = span_norm_hi(sp.start, sp.end, n);
+    var lo: int = floor_char_boundary([bor]file.bytes, lo_raw);
+    if (lo_raw == hi_raw) {
+        return { file_id = sp.file_id, start = lo, end = lo };
+    };
+    var[mut] hi: int = ceil_char_boundary([bor]file.bytes, hi_raw);
+    if (hi < lo) {
+        hi = lo;
+    };
+    return { file_id = sp.file_id, start = lo, end = hi };
+};
+
+// Line count, O(log L) offset-to-line lookup, and line byte bounds.
+fun[exp] file_line_count(file[bor]: SourceFile): int = {
+    var n: int = .len(file.line_starts);
+    if (n <= 0) {
+        return 1;
+    };
+    return n;
+};
+
+fun[exp] file_line_of_offset(file[bor]: SourceFile, byte_offset: int): int = {
+    var off: int = clamp_offset(byte_offset, .len(file.bytes));
+    var n: int = .len(file.line_starts);
+    if (n <= 1) {
+        return 1;
+    };
+    var[mut] lo: int = 0;
+    var[mut] hi: int = n - 1;
+    while (lo < hi) {
+        var mid: int = lo + ((hi - lo + 1) / 2);
+        if (file.line_starts[mid] <= off) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        };
+    };
+    return lo + 1;
+};
+
+fun[exp] file_line_byte_bounds(file[bor]: SourceFile, line_no: int): Span = {
+    var total: int = file_line_count(file);
+    var[mut] ln: int = line_no;
+    if (ln < 1) {
+        ln = 1;
+    };
+    if (ln > total) {
+        ln = total;
+    };
+    var idx: int = ln - 1;
+    var start: int = file.line_starts[idx];
+    var[mut] end: int = .len(file.bytes);
+    if (idx + 1 < .len(file.line_starts)) {
+        end = file.line_starts[idx + 1];
+    };
+    if (end > start and byte_to_int(file.bytes[end - 1]) == 10) {
+        end = end - 1;
+    };
+    if (end > start and byte_to_int(file.bytes[end - 1]) == 13) {
+        end = end - 1;
+    };
+    return { file_id = file.id, start = start, end = end };
+};
+
+fun[exp] file_line_text(file[bor]: SourceFile, line_no: int): str = {
+    var b: Span = file_line_byte_bounds(file, line_no);
+    return libunic::utf8::slice_str([bor]file.bytes, b.start, b.end);
+};
+
+// Display column projection and line sanitization sharing the same grapheme walker.
+fun[exp] display_col_of_offset(
+    file[bor]: SourceFile,
+    line_no: int,
+    byte_offset: int,
+    tab_width: int,
+    wcfg: libunic::width::WidthConfig
+): int = {
+    var tw: int = normalize_tab_width(tab_width);
+    var b: Span = file_line_byte_bounds(file, line_no);
+    var[mut] target: int = byte_offset;
+    if (target < b.start) {
+        target = b.start;
+    };
+    if (target > b.end) {
+        target = b.end;
+    };
+    var[mut] pos: int = b.start;
+    var[mut] col: int = 0;
+    while (pos < b.end and pos < target) {
+        var g: libunic::grapheme::GraphemeSpan = libunic::grapheme::next_grapheme_range_with(
+            [bor]file.bytes,
+            pos,
+            b.end,
+            wcfg.kitty_placeholder
+        );
+        if (g.end_ex <= pos) {
+            pos = pos + 1;
+        } else if (g.end_ex > target) {
+            break;
+        } else {
+            col = step_grapheme_cols([bor]file.bytes, [bor]g, col, tw, wcfg);
+            pos = g.end_ex;
+        };
+    };
+    return col;
+};
+
+fun[exp] expand_display_line_for_charset(
+    file[bor]: SourceFile,
+    line_no: int,
+    tab_width: int,
+    wcfg: libunic::width::WidthConfig,
+    cs: CharSet
+): DisplayLine = {
+    var tw: int = normalize_tab_width(tab_width);
+    var b: Span = file_line_byte_bounds(file, line_no);
+    var use_unicode_repl: bol = charset_tag([bor]cs) == 0;
+    var[mut] out: vec[u8] = {};
+    out.reserve(b.end - b.start + 16);
+    var[mut] pos: int = b.start;
+    var[mut] col: int = 0;
+    while (pos < b.end) {
+        var g: libunic::grapheme::GraphemeSpan = libunic::grapheme::next_grapheme_range_with(
+            [bor]file.bytes,
+            pos,
+            b.end,
+            wcfg.kitty_placeholder
+        );
+        if (g.end_ex <= pos) {
+            pos = pos + 1;
+        } else if (g.cp_count == 1 and g.first_cp == 9) {
+            var next_c: int = next_tab_stop(col, tw);
+            var[mut] s: int = col;
+            while (s < next_c) {
+                out.push(32);
+                s = s + 1;
+            };
+            col = next_c;
+            pos = g.end_ex;
+        } else if (is_neutralized_control(g.first_cp)) {
+            if (use_unicode_repl) {
+                out.push(239);
+                out.push(191);
+                out.push(189);
+            } else {
+                out.push(63);
+            };
+            col = col + 1;
+            pos = g.end_ex;
+        } else {
+            var[mut] i: int = g.start;
+            while (i < g.end_ex) {
+                out.push(file.bytes[i]);
+                i = i + 1;
+            };
+            col = step_grapheme_cols([bor]file.bytes, [bor]g, col, tw, wcfg);
+            pos = g.end_ex;
+        };
+    };
+    return {
+        line_no = line_no,
+        byte_start = b.start,
+        byte_end = b.end,
+        rendered = libunic::utf8::to_valid_str_lossy([bor]out),
+        total_cols = col,
+    };
+};
+
+fun[exp] expand_display_line(
+    file[bor]: SourceFile,
+    line_no: int,
+    tab_width: int,
+    wcfg: libunic::width::WidthConfig
+): DisplayLine = {
+    return expand_display_line_for_charset(file, line_no, tab_width, wcfg, CharSet::Unicode);
+};
+
+fun count_scalars_in_range(bytes[bor]: vec[u8], start: int, end_ex: int): int = {
+    var[mut] pos: int = start;
+    var[mut] count: int = 0;
+    while (pos < end_ex) {
+        var step: libunic::utf8::Utf8Step = libunic::utf8::decode_at(bytes, pos);
+        if (step.len <= 0) {
+            pos = pos + 1;
+        } else {
+            pos = pos + step.len;
+        };
+        count = count + 1;
+    };
+    return count;
+};
+
+fun[exp] byte_to_pos(
+    file[bor]: SourceFile,
+    byte_offset: int,
+    tab_width: int,
+    wcfg: libunic::width::WidthConfig
+): TextPos = {
+    var off: int = floor_char_boundary([bor]file.bytes, byte_offset);
+    var ln: int = file_line_of_offset(file, off);
+    var b: Span = file_line_byte_bounds(file, ln);
+    var[mut] eff: int = off;
+    if (eff > b.end) {
+        eff = b.end;
+    };
+    if (eff < b.start) {
+        eff = b.start;
+    };
+    var scalar_col: int = count_scalars_in_range([bor]file.bytes, b.start, eff) + 1;
+    var u16_col: int = libunic::utf16::utf16_len_of_bytes([bor]file.bytes, b.start, eff);
+    var dcol: int = display_col_of_offset(file, ln, eff, tab_width, wcfg);
+    return {
+        byte_offset = off,
+        line = ln,
+        col = scalar_col,
+        utf16_col = u16_col,
+        display_col = dcol,
+    };
+};

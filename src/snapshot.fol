@@ -1,0 +1,222 @@
+// Argv snapshot spans, flag-cluster lookup, and config/script line helpers.
+
+typ[exp] Snapshot: rec = {
+    text: str,
+    word_starts: vec[int],
+    word_ends: vec[int],
+};
+
+// Join argv words with single spaces while recording exact byte spans.
+fun[exp] snapshot_of(words[bor]: vec[str]): Snapshot = {
+    var n: int = .len(words);
+    var[mut] starts: vec[int] = {};
+    var[mut] ends: vec[int] = {};
+    var[mut] buf: vec[u8] = {};
+    starts.reserve(n);
+    ends.reserve(n);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) {
+            buf.push(32);
+        };
+        var ws: int = .len(buf);
+        var wb: vec[u8] = .str_bytes(words[i]);
+        var wlen: int = .len(wb);
+        var[mut] j: int = 0;
+        while (j < wlen) {
+            buf.push(wb[j]);
+            j = j + 1;
+        };
+        var we: int = .len(buf);
+        starts.push(ws);
+        ends.push(we);
+        i = i + 1;
+    };
+    return {
+        text = .str_from_bytes(buf),
+        word_starts = [mov]starts,
+        word_ends = [mov]ends,
+    };
+};
+
+fun[exp] snapshot_len(snap[bor]: Snapshot): int = {
+    return .len(snap.word_starts);
+};
+
+fun[exp] snapshot_is_empty(snap[bor]: Snapshot): bol = {
+    return .len(snap.word_starts) == 0;
+};
+
+fun[exp] snapshot_text(snap[bor]: Snapshot): str = {
+    return snap.text;
+};
+
+fun bytes_match_at(hay[bor]: vec[u8], pos: int, needle[bor]: vec[u8]): bol = {
+    var nlen: int = .len(needle);
+    if (pos < 0 or pos + nlen > .len(hay)) {
+        return false;
+    };
+    var[mut] k: int = 0;
+    while (k < nlen) {
+        if (hay[pos + k] != needle[k]) {
+            return false;
+        };
+        k = k + 1;
+    };
+    return true;
+};
+
+fun[exp] index_of(snap[bor]: Snapshot, word: str): opt[int] = {
+    var raw: vec[u8] = .str_bytes(snap.text);
+    var count: int = .len(snap.word_starts);
+    var[mut] i: int = 0;
+    while (i < count) {
+        var w: str = libunic::utf8::slice_str([bor]raw, snap.word_starts[i], snap.word_ends[i]);
+        if (w == word) {
+            return i;
+        };
+        i = i + 1;
+    };
+    return nil;
+};
+
+// Return the 0-based positional argument index (skipping argv[0] and flags before `--`).
+fun[exp] index_of_positional(snap[bor]: Snapshot, n: int): opt[int] = {
+    var count: int = .len(snap.word_starts);
+    if (n < 0 or count <= 1) {
+        return nil;
+    };
+    var raw: vec[u8] = .str_bytes(snap.text);
+    var[mut] seen_dd: bol = false;
+    var[mut] pos_idx: int = 0;
+    var[mut] i: int = 1;
+    while (i < count) {
+        var ws: int = snap.word_starts[i];
+        var we: int = snap.word_ends[i];
+        var wlen: int = we - ws;
+        var[mut] is_pos: bol = true;
+        if (not seen_dd) {
+            if (wlen == 2 and byte_to_int(raw[ws]) == 45 and byte_to_int(raw[ws + 1]) == 45) {
+                seen_dd = true;
+                is_pos = false;
+            } else if (wlen > 1 and byte_to_int(raw[ws]) == 45) {
+                is_pos = false;
+            };
+        };
+        if (is_pos) {
+            if (pos_idx == n) {
+                return i;
+            };
+            pos_idx = pos_idx + 1;
+        };
+        i = i + 1;
+    };
+    return nil;
+};
+
+// Locate a single flag character inside a short flag cluster (e.g. `-aZ`).
+fun[exp] index_of_flag_char(snap[bor]: Snapshot, ch: str): opt[Span] = {
+    var needle: vec[u8] = .str_bytes(ch);
+    var nlen: int = .len(needle);
+    if (nlen == 0) {
+        return nil;
+    };
+    var raw: vec[u8] = .str_bytes(snap.text);
+    var count: int = .len(snap.word_starts);
+    var[mut] i: int = 1;
+    while (i < count) {
+        var ws: int = snap.word_starts[i];
+        var we: int = snap.word_ends[i];
+        var wlen: int = we - ws;
+        if (wlen == 2 and byte_to_int(raw[ws]) == 45 and byte_to_int(raw[ws + 1]) == 45) {
+            break;
+        };
+        if (wlen >= 2 and byte_to_int(raw[ws]) == 45 and byte_to_int(raw[ws + 1]) != 45) {
+            var[mut] pos: int = ws + 1;
+            while (pos + nlen <= we) {
+                if (bytes_match_at([bor]raw, pos, [bor]needle)) {
+                    return { file_id = 0, start = pos, end = pos + nlen };
+                };
+                var step: libunic::utf8::Utf8Step = libunic::utf8::decode_at([bor]raw, pos);
+                if (step.len <= 0) {
+                    pos = pos + 1;
+                } else {
+                    pos = pos + step.len;
+                };
+            };
+        };
+        i = i + 1;
+    };
+    return nil;
+};
+
+fun[exp] span_of(snap[bor]: Snapshot, word_idx: int): opt[Span] = {
+    if (word_idx < 0 or word_idx >= .len(snap.word_starts)) {
+        return nil;
+    };
+    return {
+        file_id = 0,
+        start = snap.word_starts[word_idx],
+        end = snap.word_ends[word_idx],
+    };
+};
+
+fun[exp] span_within(snap[bor]: Snapshot, word_idx: int, rel_start: int, rel_end: int): opt[Span] = {
+    if (word_idx < 0 or word_idx >= .len(snap.word_starts)) {
+        return nil;
+    };
+    var ws: int = snap.word_starts[word_idx];
+    var we: int = snap.word_ends[word_idx];
+    var wlen: int = we - ws;
+    if (rel_start < 0 or rel_end <= rel_start or rel_end > wlen) {
+        return { file_id = 0, start = ws, end = we };
+    };
+    var raw: vec[u8] = .str_bytes(snap.text);
+    var abs_s: int = floor_char_boundary([bor]raw, ws + rel_start);
+    var abs_e: int = ceil_char_boundary([bor]raw, ws + rel_end);
+    if (abs_s < ws or abs_e > we or abs_s >= abs_e) {
+        return { file_id = 0, start = ws, end = we };
+    };
+    return { file_id = 0, start = abs_s, end = abs_e };
+};
+
+fun[exp] snapshot_to_cache(snap[bor]: Snapshot, source_name: str): SourceCache = {
+    return cache_add(cache_new(), source_name, snap.text);
+};
+
+// Locate the first exact occurrence of needle on line_no.
+fun[exp] find_literal_in_line(file[bor]: SourceFile, line_no: int, needle: str): opt[Span] = {
+    var total: int = file_line_count(file);
+    if (line_no < 1 or line_no > total) {
+        return nil;
+    };
+    var nb: vec[u8] = .str_bytes(needle);
+    var nlen: int = .len(nb);
+    if (nlen == 0) {
+        return nil;
+    };
+    var b: Span = file_line_byte_bounds(file, line_no);
+    var[mut] pos: int = b.start;
+    while (pos + nlen <= b.end) {
+        if (bytes_match_at([bor]file.bytes, pos, [bor]nb)) {
+            return { file_id = file.id, start = pos, end = pos + nlen };
+        };
+        pos = pos + 1;
+    };
+    return nil;
+};
+
+// Return the byte span of line_no skipping leading spaces and tabs.
+fun[exp] line_content_span(file[bor]: SourceFile, line_no: int): Span = {
+    var b: Span = file_line_byte_bounds(file, line_no);
+    var[mut] s: int = b.start;
+    while (s < b.end) {
+        var ch: int = .widen(file.bytes[s]);
+        if (ch == 32 or ch == 9) {
+            s = s + 1;
+        } else {
+            break;
+        };
+    };
+    return { file_id = file.id, start = s, end = b.end };
+};

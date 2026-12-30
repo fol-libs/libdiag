@@ -1,5 +1,6 @@
 use std: pkg = {"std"};
 use libcolr: pkg = {"libcolr"};
+use libunic: pkg = {"libunic"};
 use libdiag: loc = {"../src"};
 
 pro[] expect_true(label: str, ok: bol): int = {
@@ -122,6 +123,8 @@ pro[] main(): int = {
 
     bad = bad + test_constants_and_enums();
     bad = bad + test_records_and_math();
+    bad = bad + run_source_tests();
+    bad = bad + run_snapshot_tests();
 
     std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
     return bad;

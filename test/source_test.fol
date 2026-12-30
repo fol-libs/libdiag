@@ -1,0 +1,187 @@
+// Unit tests for SourceCache, line indexing, UTF-8/UTF-16/display-col projection, and sanitization.
+
+fun opt_int_eq(v: opt[int], want: int): bol = {
+    when (v) {
+        on(x) { return x == want; }
+        * { return false; }
+    };
+};
+
+fun opt_int_is_nil(v: opt[int]): bol = {
+    when (v) {
+        on(_) { return false; }
+        * { return true; }
+    };
+};
+
+fun opt_file_is_nil(v: opt[libdiag::SourceFile]): bol = {
+    when (v) {
+        on(_) { return false; }
+        * { return true; }
+    };
+};
+
+pro[] test_source_cache_and_lines(): int = {
+    var[mut] bad: int = 0;
+
+    var c0: libdiag::SourceCache = libdiag::cache_new();
+    bad = bad + expect_true("empty cache len is 0", libdiag::cache_len([bor]c0) == 0 and libdiag::cache_last_id([bor]c0) == 0 - 1);
+
+    var c1: libdiag::SourceCache = libdiag::cache_add(c0, "lf.fol", "alpha\nbeta\ngamma");
+    var c2: libdiag::SourceCache = libdiag::cache_add_with_uri(c1, "crlf.fol", "file:///tmp/crlf.fol", "one\r\ntwo\r\n");
+    var c3: libdiag::SourceCache = libdiag::cache_add(c2, "cr.fol", "x\ry\rz");
+    var c4: libdiag::SourceCache = libdiag::cache_add(c3, "empty.fol", "");
+
+    bad = bad + expect_true("cache tracks multiple files", libdiag::cache_len([bor]c4) == 4 and libdiag::cache_last_id([bor]c4) == 3);
+    bad = bad + expect_true("cache_find_by_name hits and misses", opt_int_eq(libdiag::cache_find_by_name([bor]c4, "crlf.fol"), 1) and opt_int_is_nil(libdiag::cache_find_by_name([bor]c4, "nope.fol")));
+    bad = bad + expect_true("cache_get OOB returns nil", opt_file_is_nil(libdiag::cache_get([bor]c4, 99)) and opt_file_is_nil(libdiag::cache_get([bor]c4, 0 - 1)));
+
+    // LF file checks.
+    when (libdiag::cache_get([bor]c4, 0)) {
+        on(f) {
+            bad = bad + expect_true("LF line count is 3", libdiag::file_line_count([bor]f) == 3);
+            bad = bad + expect_true("LF line texts strip newlines", libdiag::file_line_text([bor]f, 1) == "alpha" and libdiag::file_line_text([bor]f, 2) == "beta" and libdiag::file_line_text([bor]f, 3) == "gamma");
+            bad = bad + expect_true("LF O(log L) line_of_offset boundaries", libdiag::file_line_of_offset([bor]f, 0) == 1 and libdiag::file_line_of_offset([bor]f, 5) == 1 and libdiag::file_line_of_offset([bor]f, 6) == 2 and libdiag::file_line_of_offset([bor]f, 10) == 2 and libdiag::file_line_of_offset([bor]f, 11) == 3 and libdiag::file_line_of_offset([bor]f, 999) == 3 and libdiag::file_line_of_offset([bor]f, 0 - 5) == 1);
+        }
+        * {
+            bad = bad + expect_true("LF file present", false);
+        }
+    };
+
+    // CRLF file with trailing newline.
+    when (libdiag::cache_get([bor]c4, 1)) {
+        on(f) {
+            bad = bad + expect_true("CRLF uri preserved", f.uri == "file:///tmp/crlf.fol");
+            bad = bad + expect_true("CRLF trailing newline creates 3 lines", libdiag::file_line_count([bor]f) == 3);
+            bad = bad + expect_true("CRLF line texts strip \\r\\n", libdiag::file_line_text([bor]f, 1) == "one" and libdiag::file_line_text([bor]f, 2) == "two" and libdiag::file_line_text([bor]f, 3) == "");
+            bad = bad + expect_true("CRLF offset 3/4 still line 1, offset 5 is line 2, EOF is line 3", libdiag::file_line_of_offset([bor]f, 3) == 1 and libdiag::file_line_of_offset([bor]f, 4) == 1 and libdiag::file_line_of_offset([bor]f, 5) == 2 and libdiag::file_line_of_offset([bor]f, 10) == 3);
+        }
+        * {
+            bad = bad + expect_true("CRLF file present", false);
+        }
+    };
+
+    // Lone CR file checks.
+    when (libdiag::cache_get([bor]c4, 2)) {
+        on(f) {
+            bad = bad + expect_true("CR line count is 3", libdiag::file_line_count([bor]f) == 3);
+            bad = bad + expect_true("CR line texts strip \\r", libdiag::file_line_text([bor]f, 1) == "x" and libdiag::file_line_text([bor]f, 2) == "y" and libdiag::file_line_text([bor]f, 3) == "z");
+        }
+        * {
+            bad = bad + expect_true("CR file present", false);
+        }
+    };
+
+    // Empty file checks.
+    when (libdiag::cache_get([bor]c4, 3)) {
+        on(f) {
+            var b: libdiag::Span = libdiag::file_line_byte_bounds([bor]f, 1);
+            bad = bad + expect_true("empty file has 1 empty line", libdiag::file_line_count([bor]f) == 1 and b.start == 0 and b.end == 0 and libdiag::file_line_text([bor]f, 1) == "");
+            var sp: libdiag::Span = libdiag::clamp_span([bor]f, { file_id = 3, start = 0 - 5, end = 99 });
+            bad = bad + expect_true("empty file clamp_span produces 0..0", sp.start == 0 and sp.end == 0);
+        }
+        * {
+            bad = bad + expect_true("empty file present", false);
+        }
+    };
+
+    return bad;
+};
+
+pro[] test_unicode_columns_and_sanitization(): int = {
+    var[mut] bad: int = 0;
+    var wcfg: libunic::width::WidthConfig = libunic::width::default_config();
+
+    // 1, 2, 3, and 4-byte UTF-8 scalars: a(0..1) é(1..3) 中(3..6) 🚀(6..10) z(10..11).
+    var sample: str = "aé中🚀z";
+    var cache: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "uni.fol", sample);
+    when (libdiag::cache_get([bor]cache, 0)) {
+        on(f) {
+            bad = bad + expect_true("floor_char_boundary snaps mid-UTF-8 down", libdiag::floor_char_boundary([bor]f.bytes, 2) == 1 and libdiag::floor_char_boundary([bor]f.bytes, 4) == 3 and libdiag::floor_char_boundary([bor]f.bytes, 5) == 3 and libdiag::floor_char_boundary([bor]f.bytes, 7) == 6 and libdiag::floor_char_boundary([bor]f.bytes, 9) == 6);
+            bad = bad + expect_true("ceil_char_boundary snaps mid-UTF-8 up", libdiag::ceil_char_boundary([bor]f.bytes, 2) == 3 and libdiag::ceil_char_boundary([bor]f.bytes, 4) == 6 and libdiag::ceil_char_boundary([bor]f.bytes, 7) == 10 and libdiag::ceil_char_boundary([bor]f.bytes, 9) == 10);
+
+            var clamped: libdiag::Span = libdiag::clamp_span([bor]f, { file_id = 0, start = 8, end = 2 });
+            bad = bad + expect_true("clamp_span reverses and snaps to char boundaries", clamped.start == 1 and clamped.end == 10);
+
+            var p_rocket: libdiag::TextPos = libdiag::byte_to_pos([bor]f, 6, 4, wcfg);
+            var p_z: libdiag::TextPos = libdiag::byte_to_pos([bor]f, 10, 4, wcfg);
+            bad = bad + expect_true("byte_to_pos at 🚀 has scalar col 4, utf16 3, display 4", p_rocket.line == 1 and p_rocket.col == 4 and p_rocket.utf16_col == 3 and p_rocket.display_col == 4);
+            bad = bad + expect_true("byte_to_pos at z has scalar col 5, utf16 5 (surrogate pair=2), display 6", p_z.line == 1 and p_z.col == 5 and p_z.utf16_col == 5 and p_z.display_col == 6);
+
+            var dl: libdiag::DisplayLine = libdiag::expand_display_line([bor]f, 1, 4, wcfg);
+            bad = bad + expect_true("expand_display_line total_cols matches display_col at EOF", dl.total_cols == 7 and libdiag::display_col_of_offset([bor]f, 1, 11, 4, wcfg) == 7);
+        }
+        * {
+            bad = bad + expect_true("uni file present", false);
+        }
+    };
+
+    // Combining mark e + U+0301 and ZWJ family emoji.
+    var comb_bytes: vec[u8] = { 101, 204, 129, 120 };
+    var comb_str: str = .str_from_bytes(comb_bytes);
+    var c_comb: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "comb.fol", comb_str);
+    when (libdiag::cache_get([bor]c_comb, 0)) {
+        on(f) {
+            var dl: libdiag::DisplayLine = libdiag::expand_display_line([bor]f, 1, 4, wcfg);
+            bad = bad + expect_true("combining mark cluster width is 1, total is 2", dl.total_cols == 2 and libdiag::display_col_of_offset([bor]f, 1, 1, 4, wcfg) == 0 and libdiag::display_col_of_offset([bor]f, 1, 3, 4, wcfg) == 1);
+        }
+        * {
+            bad = bad + expect_true("comb file present", false);
+        }
+    };
+
+    var zwj_str: str = "👨‍👩‍👧‍👦x";
+    var c_zwj: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "zwj.fol", zwj_str);
+    when (libdiag::cache_get([bor]c_zwj, 0)) {
+        on(f) {
+            var dl: libdiag::DisplayLine = libdiag::expand_display_line([bor]f, 1, 4, wcfg);
+            var x_off: int = .len(f.bytes) - 1;
+            bad = bad + expect_true("ZWJ family emoji width is 2 and x starts at col 2", dl.total_cols == 3 and libdiag::display_col_of_offset([bor]f, 1, x_off, 4, wcfg) == 2);
+        }
+        * {
+            bad = bad + expect_true("zwj file present", false);
+        }
+    };
+
+    // Tab expansion with tab_width = 4 and 8.
+    var c_tab: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "tab.fol", "\ta\tb");
+    when (libdiag::cache_get([bor]c_tab, 0)) {
+        on(f) {
+            var dl4: libdiag::DisplayLine = libdiag::expand_display_line([bor]f, 1, 4, wcfg);
+            var dl8: libdiag::DisplayLine = libdiag::expand_display_line([bor]f, 1, 8, wcfg);
+            bad = bad + expect_true("tab_width=4 expands tabs to 4 and 8", dl4.rendered == "    a   b" and dl4.total_cols == 9 and libdiag::display_col_of_offset([bor]f, 1, 1, 4, wcfg) == 4 and libdiag::display_col_of_offset([bor]f, 1, 3, 4, wcfg) == 8);
+            bad = bad + expect_true("tab_width=8 expands tabs to 8 and 16", dl8.rendered == "        a       b" and dl8.total_cols == 17 and libdiag::display_col_of_offset([bor]f, 1, 3, 8, wcfg) == 16);
+        }
+        * {
+            bad = bad + expect_true("tab file present", false);
+        }
+    };
+
+    // Control byte neutralization: ESC(27), NUL(0), BS(8), DEL(127), C1 U+009B(194,155).
+    var ctrl_bytes: vec[u8] = { 65, 27, 0, 8, 127, 194, 155, 66 };
+    var ctrl_str: str = .str_from_bytes(ctrl_bytes);
+    var c_ctrl: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "ctrl.fol", ctrl_str);
+    var want_uni_bytes: vec[u8] = { 65, 239, 191, 189, 239, 191, 189, 239, 191, 189, 239, 191, 189, 239, 191, 189, 66 };
+    var want_uni: str = .str_from_bytes(want_uni_bytes);
+    when (libdiag::cache_get([bor]c_ctrl, 0)) {
+        on(f) {
+            var dl_uni: libdiag::DisplayLine = libdiag::expand_display_line_for_charset([bor]f, 1, 4, wcfg, libdiag::CharSet::Unicode);
+            var dl_asc: libdiag::DisplayLine = libdiag::expand_display_line_for_charset([bor]f, 1, 4, wcfg, libdiag::CharSet::Ascii);
+            bad = bad + expect_true("control bytes neutralized to ? in Ascii with exact width 7", dl_asc.rendered == "A?????B" and dl_asc.total_cols == 7);
+            bad = bad + expect_true("control bytes neutralized to U+FFFD in Unicode with exact width 7", dl_uni.rendered == want_uni and dl_uni.total_cols == 7);
+            bad = bad + expect_true("display_col_of_offset agrees with neutralized width for trailing B", libdiag::display_col_of_offset([bor]f, 1, 7, 4, wcfg) == 6);
+        }
+        * {
+            bad = bad + expect_true("ctrl file present", false);
+        }
+    };
+
+    return bad;
+};
+
+pro[] run_source_tests(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + test_source_cache_and_lines();
+    bad = bad + test_unicode_columns_and_sanitization();
+    return bad;
+};
