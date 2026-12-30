@@ -1,0 +1,307 @@
+// Safe Fix-It edit application and sanitized diff-preview builder.
+
+typ[exp] FixDiffLine: rec = {
+    kind: int,
+    line_no: int,
+    text: str,
+    caret_start_col: int,
+    caret_end_col: int,
+};
+
+// Check whether two half-open edit spans overlap or share a zero-width insertion point.
+fun[exp] edits_overlap(a_start: int, a_end: int, b_start: int, b_end: int): bol = {
+    var[mut] a_lo: int = a_start;
+    var[mut] a_hi: int = a_end;
+    if (a_lo > a_hi) {
+        a_lo = a_end;
+        a_hi = a_start;
+    };
+    var[mut] b_lo: int = b_start;
+    var[mut] b_hi: int = b_end;
+    if (b_lo > b_hi) {
+        b_lo = b_end;
+        b_hi = b_start;
+    };
+    if (a_lo == a_hi and b_lo == b_hi) {
+        return a_lo == b_lo;
+    };
+    if (a_lo == a_hi) {
+        return b_lo < a_lo and a_lo < b_hi;
+    };
+    if (b_lo == b_hi) {
+        return a_lo < b_lo and b_lo < a_hi;
+    };
+    return intervals_overlap(a_lo, a_hi, b_lo, b_hi);
+};
+
+fun edit_comes_before(a[bor]: TextEdit, b[bor]: TextEdit): bol = {
+    if (a.span.start != b.span.start) {
+        return a.span.start < b.span.start;
+    };
+    return a.span.end < b.span.end;
+};
+
+fun sort_edits_stable(edits[bor]: vec[TextEdit]): vec[TextEdit] = {
+    var n: int = .len(edits);
+    var[mut] out: vec[TextEdit] = {};
+    out.reserve(n);
+    var[mut] i: int = 0;
+    while (i < n) {
+        out.push(edits[i]);
+        i = i + 1;
+    };
+    var[mut] k: int = 1;
+    while (k < n) {
+        var key: TextEdit = out[k];
+        var[mut] j: int = k - 1;
+        while (j >= 0 and edit_comes_before([bor]key, [bor]out[j])) {
+            out[j + 1] = out[j];
+            j = j - 1;
+        };
+        out[j + 1] = key;
+        k = k + 1;
+    };
+    return out;
+};
+
+// Apply non-overlapping UTF-8-aligned edits to source in a single forward pass.
+fun[exp] apply_fixes(source: str, edits[bor]: vec[TextEdit]): str / DiagError = {
+    var n_edits: int = .len(edits);
+    if (n_edits == 0) {
+        return source;
+    };
+    var raw: vec[u8] = .str_bytes(source);
+    var src_len: int = .len(raw);
+
+    var[mut] i: int = 0;
+    while (i < n_edits) {
+        var sp: Span = edits[i].span;
+        if (sp.start < 0 or sp.end < sp.start or sp.end > src_len) {
+            report diag_error_new(DiagErrorKind::SpanOutOfBounds, "edit span out of bounds", sp.start);
+        };
+        if (not libunic::utf8::is_char_boundary([bor]raw, sp.start)) {
+            report diag_error_new(DiagErrorKind::InvalidUtf8Boundary, "edit start is not a UTF-8 boundary", sp.start);
+        };
+        if (not libunic::utf8::is_char_boundary([bor]raw, sp.end)) {
+            report diag_error_new(DiagErrorKind::InvalidUtf8Boundary, "edit end is not a UTF-8 boundary", sp.end);
+        };
+        i = i + 1;
+    };
+
+    var sorted: vec[TextEdit] = sort_edits_stable(edits);
+    var[mut] est: int = src_len;
+    i = 0;
+    while (i < n_edits) {
+        var cur: TextEdit = sorted[i];
+        est = est + .len(cur.replacement) - (cur.span.end - cur.span.start);
+        if (i > 0) {
+            var prev: TextEdit = sorted[i - 1];
+            if (edits_overlap(prev.span.start, prev.span.end, cur.span.start, cur.span.end)) {
+                report diag_error_new(DiagErrorKind::OverlappingEdits, "overlapping fix edits", cur.span.start);
+            };
+        };
+        i = i + 1;
+    };
+    if (est < 0) {
+        est = 0;
+    };
+
+    var[mut] out: vec[u8] = {};
+    out.reserve(est);
+    var[mut] cursor: int = 0;
+    i = 0;
+    while (i < n_edits) {
+        var cur: TextEdit = sorted[i];
+        var[mut] p: int = cursor;
+        while (p < cur.span.start) {
+            out.push(raw[p]);
+            p = p + 1;
+        };
+        var rep: vec[u8] = .str_bytes(cur.replacement);
+        var rlen: int = .len(rep);
+        var[mut] r: int = 0;
+        while (r < rlen) {
+            out.push(rep[r]);
+            r = r + 1;
+        };
+        cursor = cur.span.end;
+        i = i + 1;
+    };
+    var[mut] tail: int = cursor;
+    while (tail < src_len) {
+        out.push(raw[tail]);
+        tail = tail + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+fun[exp] apply_suggestion(source: str, fix[bor]: FixSuggestion): str / DiagError = {
+    var out: str = apply_fixes(source, [bor]fix.edits) || report;
+    return out;
+};
+
+// Splice sorted non-overlapping edits inside byte range [seg_start, seg_end).
+fun splice_hunk_bytes(
+    src[bor]: vec[u8],
+    seg_start: int,
+    seg_end: int,
+    edits[bor]: vec[TextEdit],
+    from_idx: int,
+    to_idx: int
+): str = {
+    var[mut] out: vec[u8] = {};
+    out.reserve(seg_end - seg_start + 32);
+    var[mut] cursor: int = seg_start;
+    var[mut] i: int = from_idx;
+    while (i < to_idx) {
+        var cur: TextEdit = edits[i];
+        var[mut] p: int = cursor;
+        while (p < cur.span.start) {
+            out.push(src[p]);
+            p = p + 1;
+        };
+        var rep: vec[u8] = .str_bytes(cur.replacement);
+        var rlen: int = .len(rep);
+        var[mut] r: int = 0;
+        while (r < rlen) {
+            out.push(rep[r]);
+            r = r + 1;
+        };
+        cursor = cur.span.end;
+        i = i + 1;
+    };
+    var[mut] tail: int = cursor;
+    while (tail < seg_end) {
+        out.push(src[tail]);
+        tail = tail + 1;
+    };
+    return libunic::utf8::to_valid_str_lossy([bor]out);
+};
+
+// Build sanitized removed/added diff lines for a FixSuggestion targeting file.
+fun[exp] build_fix_preview_for_charset(
+    file[bor]: SourceFile,
+    fix[bor]: FixSuggestion,
+    tab_width: int,
+    wcfg: libunic::width::WidthConfig,
+    cs: CharSet
+): vec[FixDiffLine] = {
+    var[mut] filtered: vec[TextEdit] = {};
+    var n_all: int = .len(fix.edits);
+    var[mut] i: int = 0;
+    while (i < n_all) {
+        var e: TextEdit = fix.edits[i];
+        if (e.span.file_id == file.id) {
+            var sp: Span = clamp_span(file, e.span);
+            filtered.push({ span = sp, replacement = e.replacement });
+        };
+        i = i + 1;
+    };
+    if (.len(filtered) == 0) {
+        return {};
+    };
+
+    var sorted: vec[TextEdit] = sort_edits_stable([bor]filtered);
+    var[mut] clean: vec[TextEdit] = {};
+    i = 0;
+    while (i < .len(sorted)) {
+        var cur: TextEdit = sorted[i];
+        var[mut] keep: bol = true;
+        if (.len(clean) > 0) {
+            var prev: TextEdit = clean[.len(clean) - 1];
+            if (edits_overlap(prev.span.start, prev.span.end, cur.span.start, cur.span.end)) {
+                keep = false;
+            };
+        };
+        if (keep) {
+            clean.push(cur);
+        };
+        i = i + 1;
+    };
+
+    var[mut] diff: vec[FixDiffLine] = {};
+    var n_clean: int = .len(clean);
+    var[mut] idx: int = 0;
+    while (idx < n_clean) {
+        var first_ed: TextEdit = clean[idx];
+        var h_start_line: int = file_line_of_offset(file, first_ed.span.start);
+        var[mut] h_end_line: int = file_line_of_offset(file, first_ed.span.end);
+        var[mut] grp_end: int = idx + 1;
+        while (grp_end < n_clean) {
+            var next_ed: TextEdit = clean[grp_end];
+            var next_s: int = file_line_of_offset(file, next_ed.span.start);
+            var next_e: int = file_line_of_offset(file, next_ed.span.end);
+            if (next_s <= h_end_line + 1) {
+                if (next_e > h_end_line) {
+                    h_end_line = next_e;
+                };
+                grp_end = grp_end + 1;
+            } else {
+                break;
+            };
+        };
+
+        var b_first: Span = file_line_byte_bounds(file, h_start_line);
+        var b_last: Span = file_line_byte_bounds(file, h_end_line);
+        var single_edit_same_line: bol = (grp_end - idx == 1) and (h_start_line == h_end_line);
+
+        var[mut] ln: int = h_start_line;
+        while (ln <= h_end_line) {
+            var dl: DisplayLine = expand_display_line_for_charset(file, ln, tab_width, wcfg, cs);
+            var[mut] cs_col: int = 0;
+            var[mut] ce_col: int = dl.total_cols;
+            if (single_edit_same_line) {
+                cs_col = display_col_of_offset(file, ln, first_ed.span.start, tab_width, wcfg);
+                ce_col = display_col_of_offset(file, ln, first_ed.span.end, tab_width, wcfg);
+            };
+            diff.push({
+                kind = 1,
+                line_no = ln,
+                text = dl.rendered,
+                caret_start_col = cs_col,
+                caret_end_col = ce_col,
+            });
+            ln = ln + 1;
+        };
+
+        var patched: str = splice_hunk_bytes([bor]file.bytes, b_first.start, b_last.end, [bor]clean, idx, grp_end);
+        var tmp_cache: SourceCache = cache_add(cache_new(), file.name, patched);
+        when (cache_get([bor]tmp_cache, 0)) {
+            on(pf) {
+                var p_lines: int = file_line_count([bor]pf);
+                var[mut] j: int = 1;
+                while (j <= p_lines) {
+                    var pdl: DisplayLine = expand_display_line_for_charset([bor]pf, j, tab_width, wcfg, cs);
+                    var[mut] ac_s: int = 0;
+                    var[mut] ac_e: int = pdl.total_cols;
+                    if (single_edit_same_line and p_lines == 1) {
+                        var rel_s: int = first_ed.span.start - b_first.start;
+                        var rel_e: int = rel_s + .len(first_ed.replacement);
+                        ac_s = display_col_of_offset([bor]pf, 1, rel_s, tab_width, wcfg);
+                        ac_e = display_col_of_offset([bor]pf, 1, rel_e, tab_width, wcfg);
+                    };
+                    diff.push({
+                        kind = 2,
+                        line_no = h_start_line + j - 1,
+                        text = pdl.rendered,
+                        caret_start_col = ac_s,
+                        caret_end_col = ac_e,
+                    });
+                    j = j + 1;
+                };
+            }
+            * {}
+        };
+        idx = grp_end;
+    };
+    return diff;
+};
+
+fun[exp] build_fix_preview(
+    file[bor]: SourceFile,
+    fix[bor]: FixSuggestion,
+    tab_width: int,
+    wcfg: libunic::width::WidthConfig
+): vec[FixDiffLine] = {
+    return build_fix_preview_for_charset(file, fix, tab_width, wcfg, CharSet::Unicode);
+};

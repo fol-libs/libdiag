@@ -1,0 +1,308 @@
+// Fluent builders for Span, Label, FixSuggestion, Diagnostic, RelatedDiag, Report, and Snapshot diagnostics.
+
+// Span and Label builders.
+fun[exp] span_new(file_id: int, start: int, end: int): Span = {
+    return {
+        file_id = file_id,
+        start = start,
+        end = end,
+    };
+};
+
+fun[exp] span_point(file_id: int, offset: int): Span = {
+    return {
+        file_id = file_id,
+        start = offset,
+        end = offset,
+    };
+};
+
+fun[exp] label_primary(sp: Span, message: str): Label = {
+    return {
+        span = sp,
+        message = message,
+        style = LabelStyle::Primary,
+        order = 0,
+        priority = 1,
+        has_color = false,
+        color = libcolr::color_rgb(0, 0, 0),
+    };
+};
+
+fun[exp] label_secondary(sp: Span, message: str): Label = {
+    return {
+        span = sp,
+        message = message,
+        style = LabelStyle::Secondary,
+        order = 0,
+        priority = 0,
+        has_color = false,
+        color = libcolr::color_rgb(0, 0, 0),
+    };
+};
+
+fun[exp] (Label)with_color(c: libcolr::Color): Label = {
+    var[mut] lbl: Label = self;
+    lbl.has_color = true;
+    lbl.color = c;
+    return lbl;
+};
+
+fun[exp] (Label)with_order(order: int): Label = {
+    var[mut] lbl: Label = self;
+    lbl.order = order;
+    return lbl;
+};
+
+fun[exp] (Label)with_priority(priority: int): Label = {
+    var[mut] lbl: Label = self;
+    lbl.priority = priority;
+    return lbl;
+};
+
+// Fix-It builders.
+fun[exp] edit_new(sp: Span, replacement: str): TextEdit = {
+    return {
+        span = sp,
+        replacement = replacement,
+    };
+};
+
+fun[exp] fix_new(message: str, app: Applicability, edits: vec[TextEdit]): FixSuggestion = {
+    return {
+        message = message,
+        applicability = app,
+        edits = edits,
+    };
+};
+
+fun[exp] fix_single(message: str, app: Applicability, sp: Span, replacement: str): FixSuggestion = {
+    var ed: TextEdit = edit_new(sp, replacement);
+    return {
+        message = message,
+        applicability = app,
+        edits = { ed },
+    };
+};
+
+// Diagnostic constructors and fluent modifiers.
+fun[exp] diag_new(sev: Severity, message: str): Diagnostic = {
+    return {
+        severity = sev,
+        code = "",
+        message = message,
+        transport_override = "",
+        doc_url = "",
+        labels = {},
+        notes = {},
+        helps = {},
+        fixes = {},
+        related = {},
+    };
+};
+
+fun[exp] diag_error(message: str): Diagnostic = {
+    return diag_new(Severity::Error, message);
+};
+
+fun[exp] diag_warning(message: str): Diagnostic = {
+    return diag_new(Severity::Warning, message);
+};
+
+fun[exp] diag_note(message: str): Diagnostic = {
+    return diag_new(Severity::Note, message);
+};
+
+fun[exp] diag_help(message: str): Diagnostic = {
+    return diag_new(Severity::Help, message);
+};
+
+fun[exp] diag_advice(message: str): Diagnostic = {
+    return diag_new(Severity::Advice, message);
+};
+
+fun[exp] diag_custom(label: str, message: str): Diagnostic = {
+    return diag_new(Severity::Custom(label), message);
+};
+
+fun[exp] (Diagnostic)with_code(code: str): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.code = code;
+    return d;
+};
+
+fun[exp] (Diagnostic)with_doc_url(url: str): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.doc_url = url;
+    return d;
+};
+
+fun[exp] (Diagnostic)with_transport(line: str): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.transport_override = line;
+    return d;
+};
+
+fun[exp] (Diagnostic)with_label(lbl: Label): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.labels.push(lbl);
+    return d;
+};
+
+fun[exp] (Diagnostic)with_primary(sp: Span, message: str): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.labels.push(label_primary(sp, message));
+    return d;
+};
+
+fun[exp] (Diagnostic)with_secondary(sp: Span, message: str): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.labels.push(label_secondary(sp, message));
+    return d;
+};
+
+fun[exp] (Diagnostic)with_note(note: str): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.notes.push(note);
+    return d;
+};
+
+fun[exp] (Diagnostic)with_help(help: str): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.helps.push(help);
+    return d;
+};
+
+fun[exp] (Diagnostic)with_fix(fix: FixSuggestion): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.fixes.push(fix);
+    return d;
+};
+
+fun[exp] (Diagnostic)with_related(rel: RelatedDiag): Diagnostic = {
+    var[mut] d: Diagnostic = self;
+    d.related.push(rel);
+    return d;
+};
+
+// RelatedDiag and Report builders.
+fun[exp] related_new(sev: Severity, message: str): RelatedDiag = {
+    return {
+        severity = sev,
+        code = "",
+        message = message,
+        doc_url = "",
+        labels = {},
+        notes = {},
+        helps = {},
+    };
+};
+
+fun[exp] (RelatedDiag)with_code(code: str): RelatedDiag = {
+    var[mut] r: RelatedDiag = self;
+    r.code = code;
+    return r;
+};
+
+fun[exp] (RelatedDiag)with_doc_url(url: str): RelatedDiag = {
+    var[mut] r: RelatedDiag = self;
+    r.doc_url = url;
+    return r;
+};
+
+fun[exp] (RelatedDiag)with_label(lbl: Label): RelatedDiag = {
+    var[mut] r: RelatedDiag = self;
+    r.labels.push(lbl);
+    return r;
+};
+
+fun[exp] (RelatedDiag)with_note(note: str): RelatedDiag = {
+    var[mut] r: RelatedDiag = self;
+    r.notes.push(note);
+    return r;
+};
+
+fun[exp] (RelatedDiag)with_help(help: str): RelatedDiag = {
+    var[mut] r: RelatedDiag = self;
+    r.helps.push(help);
+    return r;
+};
+
+fun[exp] report_new(): Report = {
+    return { diagnostics = {} };
+};
+
+fun[exp] (Report)push_diag(d: Diagnostic): Report = {
+    var[mut] r: Report = self;
+    r.diagnostics.push(d);
+    return r;
+};
+
+// Argv Snapshot diagnostic convenience builders.
+fun build_snapshot_diag(sp: Span, transport_line: str, label_msg: str, help_opt: opt[str]): Diagnostic = {
+    var[mut] d: Diagnostic = diag_error(transport_line)
+    .with_transport(transport_line)
+    .with_primary(sp, label_msg);
+    when (help_opt) {
+        on(h) {
+            if (.len(h) > 0) {
+                d = d.with_help(h);
+            };
+        }
+        * {}
+    };
+    return d;
+};
+
+fun[exp] snapshot_diag(
+    snap[bor]: Snapshot,
+    word_idx: int,
+    transport_line: str,
+    label_msg: str,
+    help_opt: opt[str]
+): opt[Diagnostic] = {
+    when (span_of(snap, word_idx)) {
+        on(sp) {
+            return build_snapshot_diag(sp, transport_line, label_msg, help_opt);
+        }
+        * {
+            return nil;
+        }
+    };
+};
+
+fun[exp] snapshot_diag_within(
+    snap[bor]: Snapshot,
+    word_idx: int,
+    rel_start: int,
+    rel_end: int,
+    transport_line: str,
+    label_msg: str,
+    help_opt: opt[str]
+): opt[Diagnostic] = {
+    when (span_within(snap, word_idx, rel_start, rel_end)) {
+        on(sp) {
+            return build_snapshot_diag(sp, transport_line, label_msg, help_opt);
+        }
+        * {
+            return nil;
+        }
+    };
+};
+
+fun[exp] snapshot_diag_option(
+    snap[bor]: Snapshot,
+    bad_flag_char: str,
+    transport_line: str,
+    label_msg: str,
+    help_opt: opt[str]
+): opt[Diagnostic] = {
+    when (index_of_flag_char(snap, bad_flag_char)) {
+        on(sp) {
+            return build_snapshot_diag(sp, transport_line, label_msg, help_opt);
+        }
+        * {
+            return nil;
+        }
+    };
+};

@@ -276,7 +276,15 @@ fun[exp] expand_display_line_for_charset(
     cs: CharSet
 ): DisplayLine = {
     var tw: int = normalize_tab_width(tab_width);
-    var b: Span = file_line_byte_bounds(file, line_no);
+    var total: int = file_line_count(file);
+    var[mut] ln: int = line_no;
+    if (ln < 1) {
+        ln = 1;
+    };
+    if (ln > total) {
+        ln = total;
+    };
+    var b: Span = file_line_byte_bounds(file, ln);
     var use_unicode_repl: bol = charset_tag([bor]cs) == 0;
     var[mut] out: vec[u8] = {};
     out.reserve(b.end - b.start + 16);
@@ -321,7 +329,7 @@ fun[exp] expand_display_line_for_charset(
         };
     };
     return {
-        line_no = line_no,
+        line_no = ln,
         byte_start = b.start,
         byte_end = b.end,
         rendered = libunic::utf8::to_valid_str_lossy([bor]out),

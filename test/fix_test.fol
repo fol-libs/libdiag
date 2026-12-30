@@ -1,0 +1,209 @@
+// Unit tests for fluent builders, Snapshot diagnostic helpers, Fix-It application, and diff previews.
+
+pro[] test_fluent_builders(): int = {
+    var[mut] bad: int = 0;
+
+    var sp1: libdiag::Span = libdiag::span_new(0, 4, 10);
+    var sp2: libdiag::Span = libdiag::span_point(0, 12);
+    var lbl: libdiag::Label = libdiag::label_primary(sp1, "bad expr")
+    .with_color(libcolr::color_rgb(215, 95, 95))
+    .with_order(2)
+    .with_priority(5);
+    bad = bad + expect_true("label builder sets color, order, priority", lbl.has_color and lbl.order == 2 and lbl.priority == 5 and sp2.start == 12 and sp2.end == 12);
+
+    var fix: libdiag::FixSuggestion = libdiag::fix_single(
+        "rename to mtu",
+        libdiag::Applicability::MachineApplicable,
+        sp1,
+        "mtu"
+    );
+    var rel: libdiag::RelatedDiag = libdiag::related_new(libdiag::Severity::Note, "previously defined")
+    .with_code("N001")
+    .with_doc_url("https://example.org/N001")
+    .with_label(libdiag::label_secondary(sp2, "first here"))
+    .with_note("extra context")
+    .with_help("check imports");
+    var d: libdiag::Diagnostic = libdiag::diag_error("type mismatch")
+    .with_code("E0308")
+    .with_doc_url("https://example.org/E0308")
+    .with_transport("calc.fol:1:5: error[E0308]: type mismatch")
+    .with_label(lbl)
+    .with_secondary(sp2, "expected here")
+    .with_note("note body")
+    .with_help("help body")
+    .with_fix(fix)
+    .with_related(rel);
+    var d_warn: libdiag::Diagnostic = libdiag::diag_warning("w");
+    var d_note: libdiag::Diagnostic = libdiag::diag_note("n");
+    var d_help: libdiag::Diagnostic = libdiag::diag_help("h");
+    var d_adv: libdiag::Diagnostic = libdiag::diag_advice("a");
+    var d_cust: libdiag::Diagnostic = libdiag::diag_custom("lint", "c");
+    var rep: libdiag::Report = libdiag::report_new().push_diag(d).push_diag(d_warn);
+
+    bad = bad + expect_true("diagnostic and report builders populate all fields", d.code == "E0308" and d.doc_url == "https://example.org/E0308" and .len(d.labels) == 2 and .len(d.notes) == 1 and .len(d.helps) == 1 and .len(d.fixes) == 1 and .len(d.related) == 1 and .len(rep.diagnostics) == 2);
+    bad = bad + expect_true("severity shortcut constructors match names", libdiag::severity_name([bor]d_warn.severity) == "warning" and libdiag::severity_name([bor]d_note.severity) == "note" and libdiag::severity_name([bor]d_help.severity) == "help" and libdiag::severity_name([bor]d_adv.severity) == "advice" and libdiag::severity_name([bor]d_cust.severity) == "lint");
+
+    // Snapshot diagnostic convenience builders.
+    var w1: vec[str] = { "ulimit", "-aZ" };
+    var snap1: libdiag::Snapshot = libdiag::snapshot_of([bor]w1);
+    var[mut] opt_ok: bol = false;
+    when (libdiag::snapshot_diag_option([bor]snap1, "Z", "oslo: ulimit: -Z: invalid option", "not an option here", "usage: ulimit")) {
+        on(sd) {
+            opt_ok = sd.transport_override == "oslo: ulimit: -Z: invalid option" and .len(sd.labels) == 1 and sd.labels[0].span.start == 9 and sd.labels[0].span.end == 10 and .len(sd.helps) == 1;
+        }
+        * {}
+    };
+    bad = bad + expect_true("snapshot_diag_option builds flag cluster diag", opt_ok);
+
+    var w2: vec[str] = { "cols", "a,b,nmae" };
+    var snap2: libdiag::Snapshot = libdiag::snapshot_of([bor]w2);
+    var[mut] sub_ok: bol = false;
+    when (libdiag::snapshot_diag_within([bor]snap2, 1, 4, 8, "cols: unknown column", "did you mean name?", nil)) {
+        on(sd) {
+            sub_ok = .len(sd.labels) == 1 and sd.labels[0].span.start == 9 and sd.labels[0].span.end == 13 and .len(sd.helps) == 0;
+        }
+        * {}
+    };
+    bad = bad + expect_true("snapshot_diag_within builds sub-word diag without help", sub_ok);
+
+    var[mut] miss_nil: bol = false;
+    when (libdiag::snapshot_diag([bor]snap2, 99, "t", "m", nil)) {
+        on(_) { miss_nil = false; }
+        * { miss_nil = true; }
+    };
+    bad = bad + expect_true("snapshot_diag returns nil for invalid word_idx", miss_nil);
+
+    return bad;
+};
+
+fun apply_ok(source: str, edits[bor]: vec[libdiag::TextEdit], want: str): bol = {
+    var res: str = libdiag::apply_fixes(source, edits) || on(_) { return false; };
+    return res == want;
+};
+
+fun apply_err_kind(source: str, edits[bor]: vec[libdiag::TextEdit], want_kind: libdiag::DiagErrorKind): bol = {
+    var _res: str = libdiag::apply_fixes(source, edits) || on(e) {
+        return libdiag::diag_error_kind_eq([bor]e.kind, [bor]want_kind);
+    };
+    return false;
+};
+
+pro[] test_apply_fixes(): int = {
+    var[mut] bad: int = 0;
+
+    // Empty edit list is identity.
+    var empty_e: vec[libdiag::TextEdit] = {};
+    bad = bad + expect_true("empty edits list preserves source", apply_ok("hello", [bor]empty_e, "hello"));
+
+    // Single edit via apply_suggestion.
+    var f1: libdiag::FixSuggestion = libdiag::fix_single("fix", libdiag::Applicability::MachineApplicable, libdiag::span_new(0, 0, 8), "mtu");
+    var s1: str = libdiag::apply_suggestion("mtu_size = 1400", [bor]f1) || on(_) { "" };
+    bad = bad + expect_true("apply_suggestion replaces single span", s1 == "mtu = 1400");
+
+    // Unsorted disjoint edits.
+    var unsorted: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_new(0, 10, 15), "world"),
+        libdiag::edit_new(libdiag::span_new(0, 0, 5), "hello"),
+    };
+    bad = bad + expect_true("unsorted disjoint edits apply in order", apply_ok("AAAAA and BBBBB!", [bor]unsorted, "hello and world!"));
+
+    // Zero-width insertion and full deletion.
+    var ins_del: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_point(0, 0), "pre_"),
+        libdiag::edit_new(libdiag::span_new(0, 3, 7), ""),
+    };
+    bad = bad + expect_true("zero-width insertion and deletion work together", apply_ok("abcDEFGxyz", [bor]ins_del, "pre_abcxyz"));
+
+    // Touching edits [0,3) + [3,6) and zero-width + adjacent non-empty.
+    var touching: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_new(0, 3, 6), "TWO"),
+        libdiag::edit_new(libdiag::span_new(0, 0, 3), "ONE"),
+    };
+    bad = bad + expect_true("touching non-empty edits allowed", apply_ok("abcdef", [bor]touching, "ONETWO"));
+
+    var touch_zw: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_point(0, 3), "+"),
+        libdiag::edit_new(libdiag::span_new(0, 3, 6), "XYZ"),
+    };
+    bad = bad + expect_true("zero-width insertion touching adjacent non-empty edit allowed", apply_ok("abcdef", [bor]touch_zw, "abc+XYZ"));
+
+    // Multibyte UTF-8 edits: "aé中🚀z" -> replace 中 (3..6) and 🚀 (6..10).
+    var uni_edits: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_new(0, 6, 10), "ok"),
+        libdiag::edit_new(libdiag::span_new(0, 3, 6), "文"),
+    };
+    bad = bad + expect_true("multibyte UTF-8 touching edits apply losslessly", apply_ok("aé中🚀z", [bor]uni_edits, "aé文okz"));
+
+    // Rejections: overlap, duplicate zero-width, OOB, negative, reversed, mid-UTF-8.
+    var ov: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_new(0, 2, 6), "X"),
+        libdiag::edit_new(libdiag::span_new(0, 5, 8), "Y"),
+    };
+    bad = bad + expect_true("overlapping edits rejected", apply_err_kind("0123456789", [bor]ov, libdiag::DiagErrorKind::OverlappingEdits));
+
+    var dup_zw: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_point(0, 4), "A"),
+        libdiag::edit_new(libdiag::span_point(0, 4), "B"),
+    };
+    bad = bad + expect_true("duplicate zero-width insertions at same offset rejected", apply_err_kind("0123456789", [bor]dup_zw, libdiag::DiagErrorKind::OverlappingEdits));
+
+    var zw_inside: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_new(0, 2, 6), "A"),
+        libdiag::edit_new(libdiag::span_point(0, 4), "B"),
+    };
+    bad = bad + expect_true("zero-width insertion strictly inside edit rejected", apply_err_kind("0123456789", [bor]zw_inside, libdiag::DiagErrorKind::OverlappingEdits));
+
+    var oob: vec[libdiag::TextEdit] = { libdiag::edit_new(libdiag::span_new(0, 0, 99), "x") };
+    var neg: vec[libdiag::TextEdit] = { libdiag::edit_new(libdiag::span_new(0, 0 - 1, 2), "x") };
+    var rev: vec[libdiag::TextEdit] = { libdiag::edit_new(libdiag::span_new(0, 5, 2), "x") };
+    bad = bad + expect_true("OOB, negative, and reversed spans rejected", apply_err_kind("hello", [bor]oob, libdiag::DiagErrorKind::SpanOutOfBounds) and apply_err_kind("hello", [bor]neg, libdiag::DiagErrorKind::SpanOutOfBounds) and apply_err_kind("hello", [bor]rev, libdiag::DiagErrorKind::SpanOutOfBounds));
+
+    var mid_u8: vec[libdiag::TextEdit] = { libdiag::edit_new(libdiag::span_new(0, 2, 6), "x") };
+    bad = bad + expect_true("mid-UTF-8 byte offset rejected", apply_err_kind("aé中🚀z", [bor]mid_u8, libdiag::DiagErrorKind::InvalidUtf8Boundary));
+
+    return bad;
+};
+
+pro[] test_fix_preview(): int = {
+    var[mut] bad: int = 0;
+    var wcfg: libunic::width::WidthConfig = libunic::width::default_config();
+
+    var cache: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "vine.toml", "header = true\nmtu_size = 1400\nend = 1");
+    var cache2: libdiag::SourceCache = libdiag::cache_add(cache, "other.toml", "x = 1");
+
+    when (libdiag::cache_get([bor]cache2, 0)) {
+        on(f) {
+            // Single-line edit + edit targeting file 1 (should be filtered out for file 0).
+            var edits: vec[libdiag::TextEdit] = {
+                libdiag::edit_new(libdiag::span_new(0, 14, 22), "mtu"),
+                libdiag::edit_new(libdiag::span_new(1, 0, 1), "y"),
+            };
+            var fix: libdiag::FixSuggestion = libdiag::fix_new("rename", libdiag::Applicability::MachineApplicable, edits);
+            var lines: vec[libdiag::FixDiffLine] = libdiag::build_fix_preview([bor]f, [bor]fix, 4, wcfg);
+            bad = bad + expect_true("single-line fix preview emits 1 removed and 1 added line with columns", .len(lines) == 2 and lines[0].kind == 1 and lines[0].line_no == 2 and lines[0].text == "mtu_size = 1400" and lines[0].caret_start_col == 0 and lines[0].caret_end_col == 8 and lines[1].kind == 2 and lines[1].line_no == 2 and lines[1].text == "mtu = 1400" and lines[1].caret_start_col == 0 and lines[1].caret_end_col == 3);
+
+            // Multi-line edit replacing lines 1..2 with 3 lines.
+            var ml_fix: libdiag::FixSuggestion = libdiag::fix_single(
+                "expand block",
+                libdiag::Applicability::MaybeIncorrect,
+                libdiag::span_new(0, 0, 29),
+                "a = 1\nb = 2\nc = 3"
+            );
+            var ml_lines: vec[libdiag::FixDiffLine] = libdiag::build_fix_preview([bor]f, [bor]ml_fix, 4, wcfg);
+            bad = bad + expect_true("multi-line fix preview emits 2 removed and 3 added lines", .len(ml_lines) == 5 and ml_lines[0].kind == 1 and ml_lines[1].kind == 1 and ml_lines[2].kind == 2 and ml_lines[2].text == "a = 1" and ml_lines[3].kind == 2 and ml_lines[3].text == "b = 2" and ml_lines[4].kind == 2 and ml_lines[4].text == "c = 3");
+        }
+        * {
+            bad = bad + expect_true("vine.toml present", false);
+        }
+    };
+
+    return bad;
+};
+
+pro[] run_fix_tests(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + test_fluent_builders();
+    bad = bad + test_apply_fixes();
+    bad = bad + test_fix_preview();
+    return bad;
+};
