@@ -176,6 +176,37 @@ pro[] test_unicode_columns_and_sanitization(): int = {
         }
     };
 
+    // tab_width <= 0 falls back cleanly to DEFAULT_TAB_WIDTH (4).
+    when (libdiag::cache_get([bor]c_tab, 0)) {
+        on(f) {
+            var dl0: libdiag::DisplayLine = libdiag::expand_display_line([bor]f, 1, 0, wcfg);
+            var dl_neg: libdiag::DisplayLine = libdiag::expand_display_line([bor]f, 1, 0 - 4, wcfg);
+            bad = bad + expect_true("tab_width <= 0 normalizes to DEFAULT_TAB_WIDTH", dl0.rendered == "    a   b" and dl_neg.rendered == "    a   b" and dl0.total_cols == 9);
+        }
+        * {}
+    };
+
+    // Invalid UTF-8 bytes ([0x80,0x80,0x80,0x80] and lone 0xF0 at EOF) never panic.
+    var bad_u8_a: vec[u8] = { 128, 128, 128, 128 };
+    var bad_u8_b: vec[u8] = { 65, 240 };
+    bad = bad + expect_true("floor/ceil_char_boundary handle all-continuation and truncated 4-byte lead", libdiag::floor_char_boundary([bor]bad_u8_a, 2) == 0 and libdiag::ceil_char_boundary([bor]bad_u8_a, 2) == 4 and libdiag::floor_char_boundary([bor]bad_u8_b, 1) == 1 and libdiag::ceil_char_boundary([bor]bad_u8_b, 1) == 1);
+
+    // Mixed LF, CRLF, and CR in one file + EOF on single-line no-newline.
+    var c_mix: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_add(libdiag::cache_new(), "mix.fol", "a\nb\r\nc\rd"), "one.fol", "solo");
+    when (libdiag::cache_get([bor]c_mix, 0)) {
+        on(f) {
+            bad = bad + expect_true("mixed LF/CRLF/CR indexes 4 lines cleanly", libdiag::file_line_count([bor]f) == 4 and libdiag::file_line_text([bor]f, 1) == "a" and libdiag::file_line_text([bor]f, 2) == "b" and libdiag::file_line_text([bor]f, 3) == "c" and libdiag::file_line_text([bor]f, 4) == "d");
+        }
+        * {}
+    };
+    when (libdiag::cache_get([bor]c_mix, 1)) {
+        on(f) {
+            var p_eof: libdiag::TextPos = libdiag::byte_to_pos([bor]f, 4, 4, wcfg);
+            bad = bad + expect_true("EOF on single-line no-newline resolves to line 1 col 5", p_eof.line == 1 and p_eof.col == 5 and p_eof.display_col == 4);
+        }
+        * {}
+    };
+
     return bad;
 };
 

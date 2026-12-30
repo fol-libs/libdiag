@@ -1,12 +1,12 @@
 // Panic-free adversarial torture tests for spans, UTF-8 boundaries, control injection, and high overlap.
 
-fun str_has_esc_byte(s: str): bol = {
+fun str_has_esc_or_bel(s: str): bol = {
     var raw: vec[u8] = .str_bytes(s);
     var n: int = .len(raw);
     var[mut] i: int = 0;
     while (i < n) {
         var b: int = .widen(raw[i]);
-        if (b == 27) {
+        if (b == 27 or b == 7) {
             return true;
         };
         i = i + 1;
@@ -64,7 +64,25 @@ pro[] test_adversarial_inputs(): int = {
     var d_inj: libdiag::Diagnostic = libdiag::diag_error("injected escapes")
     .with_primary(libdiag::span_new(0, 0, .len(inj)), "sanitized");
     var out_inj: str = libdiag::render_plain([bor]d_inj, [bor]c_inj, [bor]cfg);
-    bad = bad + expect_true("raw ANSI escapes in source contain ZERO ESC bytes in plain output", not str_has_esc_byte(out_inj));
+    bad = bad + expect_true("raw ANSI escapes in source contain ZERO ESC bytes in plain output", not str_has_esc_or_bel(out_inj));
+
+    // Inject ESC (\e[31m), BEL (\x07), and \n into ALL metadata fields and doc_url.
+    var bel_b: vec[u8] = { 7 };
+    var bel: str = .str_from_bytes(bel_b);
+    var bad_name: str = "evil\e[31m" + bel + "\n.fol";
+    var c_meta: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), bad_name, "let a = 1;");
+    var d_meta: libdiag::Diagnostic = libdiag::diag_custom("tag\e[31m" + bel, "msg\e[31m" + bel + "\ninjected")
+    .with_code("E\e[31m" + bel + "\n1")
+    .with_doc_url("https://example.org/\e]8;;" + bel + "pwn")
+    .with_primary(libdiag::span_new(0, 4, 5), "lbl\e[31m" + bel + "\nline2")
+    .with_note("note\e[31m" + bel + "\nline2")
+    .with_help("help\e[31m" + bel + "\nline2");
+    var pln_meta: str = libdiag::render_plain([bor]d_meta, [bor]c_meta, [bor]cfg);
+    var sty_meta: str = libdiag::render_styled([bor]d_meta, [bor]c_meta, [bor]cfg, [bor]pol);
+    var trn_meta: str = libdiag::render_transport([bor]d_meta, [bor]c_meta);
+    var d_tov: libdiag::Diagnostic = libdiag::diag_error("x").with_transport("raw\e[31m" + bel + "\nline");
+    var trn_tov: str = libdiag::render_transport([bor]d_tov, [bor]c_meta);
+    bad = bad + expect_true("metadata ESC/BEL injection neutralized across plain, transport, and OSC 8", not str_has_esc_or_bel(pln_meta) and not str_has_esc_or_bel(trn_meta) and not str_has_esc_or_bel(trn_tov) and not std::strn::contains(sty_meta, bel) and libcolr::strip_ansi(sty_meta) == pln_meta);
 
     // 32 overlapping labels on 1 line.
     var c_ov: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "stress.fol", "0123456789abcdefghijklmnopqrstuvwxyz");

@@ -161,6 +161,32 @@ pro[] test_apply_fixes(): int = {
     var mid_u8: vec[libdiag::TextEdit] = { libdiag::edit_new(libdiag::span_new(0, 2, 6), "x") };
     bad = bad + expect_true("mid-UTF-8 byte offset rejected", apply_err_kind("aé中🚀z", [bor]mid_u8, libdiag::DiagErrorKind::InvalidUtf8Boundary));
 
+    // Mismatched file_id rejection in apply_fixes and apply_fixes_for_file validation.
+    var mix_fids: vec[libdiag::TextEdit] = {
+        libdiag::edit_new(libdiag::span_new(0, 0, 2), "A"),
+        libdiag::edit_new(libdiag::span_new(1, 3, 5), "B"),
+    };
+    bad = bad + expect_true("apply_fixes rejects mismatched file_ids with InvalidFileId", apply_err_kind("0123456789", [bor]mix_fids, libdiag::DiagErrorKind::InvalidFileId));
+
+    var fc: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_add(libdiag::cache_new(), "f0.fol", "hello"), "f1.fol", "world");
+    when (libdiag::cache_get([bor]fc, 1)) {
+        on(f1) {
+            var ok_eds: vec[libdiag::TextEdit] = { libdiag::edit_new(libdiag::span_new(1, 0, 5), "earth") };
+            var res_ok: str = libdiag::apply_fixes_for_file([bor]f1, [bor]ok_eds) || on(_) { "" };
+            var bad_eds: vec[libdiag::TextEdit] = { libdiag::edit_new(libdiag::span_new(0, 0, 5), "wrong") };
+            var got_inv: bol = false;
+            var[mut] inv_ok: bol = false;
+            var _res_bad: str = libdiag::apply_fixes_for_file([bor]f1, [bor]bad_eds) || on(e) {
+                inv_ok = libdiag::diag_error_kind_eq([bor]e.kind, [bor]libdiag::DiagErrorKind::InvalidFileId);
+                ""
+            };
+            bad = bad + expect_true("apply_fixes_for_file succeeds for matching file_id and rejects mismatch", res_ok == "earth" and inv_ok and not got_inv);
+        }
+        * {
+            bad = bad + expect_true("f1 present", false);
+        }
+    };
+
     return bad;
 };
 
@@ -195,6 +221,22 @@ pro[] test_fix_preview(): int = {
         * {
             bad = bad + expect_true("vine.toml present", false);
         }
+    };
+
+    // CRLF and EOL-boundary edits in build_fix_preview never overrun seg_end.
+    var crlf_c: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "win.toml", "foo = 1\r\nbar = 2\r\n");
+    when (libdiag::cache_get([bor]crlf_c, 0)) {
+        on(f) {
+            var eol_fix: libdiag::FixSuggestion = libdiag::fix_single(
+                "join CRLF lines",
+                libdiag::Applicability::MachineApplicable,
+                libdiag::span_new(0, 7, 9),
+                ", "
+            );
+            var eol_lines: vec[libdiag::FixDiffLine] = libdiag::build_fix_preview([bor]f, [bor]eol_fix, 4, wcfg);
+            bad = bad + expect_true("CRLF EOL-boundary edit joins lines cleanly without overrun", .len(eol_lines) == 3 and eol_lines[0].kind == 1 and eol_lines[0].text == "foo = 1" and eol_lines[1].kind == 1 and eol_lines[1].text == "bar = 2" and eol_lines[2].kind == 2 and eol_lines[2].text == "foo = 1, bar = 2");
+        }
+        * {}
     };
 
     return bad;

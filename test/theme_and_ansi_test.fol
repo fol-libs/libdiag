@@ -162,6 +162,52 @@ pro[] test_all_five_themes_and_invariant(): int = {
     var pln_nolink: str = libdiag::render_plain([bor]diag, [bor]cache, [bor]cfg_nolink);
     bad = bad + expect_true("hyperlinks=false omits OSC 8 while preserving URL text", not std::strn::contains(sty_nolink, "\e]8;;") and std::strn::contains(pln_nolink, "Docs: https://fol.dev/errors/E0308") and libcolr::strip_ansi(sty_nolink) == pln_nolink);
 
+    // Verify severity-matched [CODE] and PrimaryLabel styling (Warning uses yellow 235:195:90, not red 215:95:95).
+    var d_warn: libdiag::Diagnostic = libdiag::diag_warning("deprecated field")
+    .with_code("W014")
+    .with_primary(libdiag::span_new(0, 4, 7), "rename this");
+    var cfg_w: libdiag::RenderConfig = libdiag::render_config_default();
+    var sty_warn: str = libdiag::render_styled([bor]d_warn, [bor]cache, [bor]cfg_w, [bor]pol_colon);
+    var pln_warn: str = libdiag::render_plain([bor]d_warn, [bor]cache, [bor]cfg_w);
+    bad = bad + expect_true("warning paints [W014] and primary label with warning yellow (not error red)", std::strn::contains(sty_warn, "38:2::235:195:90") and not std::strn::contains(sty_warn, "38:2::215:95:95") and libcolr::strip_ansi(sty_warn) == pln_warn);
+
+    // Cross-product: ALL 5 themes x multiple fixture shapes (multi-line crossing, TransportFirst, Compact, Ascii).
+    var c_cross: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "x.fol", "line1\nline2\nline3\nline4\nline5\n");
+    var d_cross: libdiag::Diagnostic = libdiag::diag_error("cross")
+    .with_code("E100")
+    .with_primary(libdiag::span_new(0, 0, 23), "span A\nline 2")
+    .with_secondary(libdiag::span_new(0, 6, 29), "span B");
+    var d_tf: libdiag::Diagnostic = libdiag::diag_error("tf")
+    .with_transport("oslo: bad flag")
+    .with_primary(libdiag::span_new(0, 0, 5), "here")
+    .with_help("usage");
+    var[mut] ti: int = 0;
+    var[mut] matrix_ok: bol = true;
+    while (ti < 5) {
+        var[mut] c_ml: libdiag::RenderConfig = libdiag::render_config_default();
+        c_ml.theme = themes[ti];
+        if (libcolr::strip_ansi(libdiag::render_styled([bor]d_cross, [bor]c_cross, [bor]c_ml, [bor]pol_colon)) != libdiag::render_plain([bor]d_cross, [bor]c_cross, [bor]c_ml)) {
+            matrix_ok = false;
+        };
+        var[mut] c_asc: libdiag::RenderConfig = libdiag::render_config_ascii();
+        c_asc.theme = themes[ti];
+        if (libcolr::strip_ansi(libdiag::render_styled([bor]d_cross, [bor]c_cross, [bor]c_asc, [bor]pol_colon)) != libdiag::render_plain([bor]d_cross, [bor]c_cross, [bor]c_asc)) {
+            matrix_ok = false;
+        };
+        var[mut] c_tf: libdiag::RenderConfig = libdiag::render_config_transport_first();
+        c_tf.theme = themes[ti];
+        if (libcolr::strip_ansi(libdiag::render_styled([bor]d_tf, [bor]c_cross, [bor]c_tf, [bor]pol_colon)) != libdiag::render_plain([bor]d_tf, [bor]c_cross, [bor]c_tf)) {
+            matrix_ok = false;
+        };
+        var[mut] c_cmp: libdiag::RenderConfig = libdiag::render_config_compact();
+        c_cmp.theme = themes[ti];
+        if (libcolr::strip_ansi(libdiag::render_styled([bor]d_warn, [bor]cache, [bor]c_cmp, [bor]pol_colon)) != libdiag::render_plain([bor]d_warn, [bor]cache, [bor]c_cmp)) {
+            matrix_ok = false;
+        };
+        ti = ti + 1;
+    };
+    bad = bad + expect_true("all 5 themes x (multi-line crossing, Ascii, TransportFirst, Compact) satisfy strip_ansi == plain", matrix_ok);
+
     // Report styled vs plain invariant.
     var rep: libdiag::Report = libdiag::report_new()
     .push_diag(diag)

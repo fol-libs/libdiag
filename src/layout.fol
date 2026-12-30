@@ -1,4 +1,4 @@
-// Pure Layout IR builder supporting multi-file boxes, multi-line tracks, overlapping spans, and fix diffs.
+// Pure Layout IR builder supporting multi-file boxes, multi-line track crossings, overlapping spans, and fix diffs.
 
 typ[exp] StyleRole: ent = {
     con Plain;
@@ -102,6 +102,72 @@ fun seg_link(text: str, role: StyleRole, url: str): StyledSeg = {
     };
 };
 
+// Neutralize all C0/DEL/C1 control characters for safe terminal display.
+fun sanitize_inline_text(text: str, cs: CharSet): str = {
+    var raw: vec[u8] = .str_bytes(text);
+    var n: int = .len(raw);
+    if (n == 0) {
+        return "";
+    };
+    var use_unicode_repl: bol = charset_tag([bor]cs) == 0;
+    var[mut] out: vec[u8] = {};
+    out.reserve(n);
+    var[mut] pos: int = 0;
+    while (pos < n) {
+        var step: libunic::utf8::Utf8Step = libunic::utf8::decode_at([bor]raw, pos);
+        var slen: int = step.len;
+        if (slen <= 0) {
+            pos = pos + 1;
+        } else if (not step.valid or libunic::props::is_control(step.cp)) {
+            if (use_unicode_repl) {
+                out.push(239);
+                out.push(191);
+                out.push(189);
+            } else {
+                out.push(63);
+            };
+            pos = pos + slen;
+        } else {
+            var[mut] k: int = 0;
+            while (k < slen) {
+                out.push(raw[pos + k]);
+                k = k + 1;
+            };
+            pos = pos + slen;
+        };
+    };
+    return .str_from_bytes(out);
+};
+
+// Strip all C0/DEL/C1 control bytes from a URL before OSC 8 embedding.
+fun sanitize_osc8_url(url: str): str = {
+    var raw: vec[u8] = .str_bytes(url);
+    var n: int = .len(raw);
+    if (n == 0) {
+        return "";
+    };
+    var[mut] out: vec[u8] = {};
+    out.reserve(n);
+    var[mut] pos: int = 0;
+    while (pos < n) {
+        var step: libunic::utf8::Utf8Step = libunic::utf8::decode_at([bor]raw, pos);
+        var slen: int = step.len;
+        if (slen <= 0) {
+            pos = pos + 1;
+        } else if (step.valid and not libunic::props::is_control(step.cp)) {
+            var[mut] k: int = 0;
+            while (k < slen) {
+                out.push(raw[pos + k]);
+                k = k + 1;
+            };
+            pos = pos + slen;
+        } else {
+            pos = pos + slen;
+        };
+    };
+    return .str_from_bytes(out);
+};
+
 fun repeat_str(s: str, count: int): str = {
     if (count <= 0 or .len(s) == 0) {
         return "";
@@ -152,6 +218,19 @@ fun split_lines_simple(text: str): vec[str] = {
     return out;
 };
 
+fun split_and_sanitize_lines(text: str, cs: CharSet): vec[str] = {
+    var raw_lines: vec[str] = split_lines_simple(text);
+    var n: int = .len(raw_lines);
+    var[mut] out: vec[str] = {};
+    out.reserve(n);
+    var[mut] i: int = 0;
+    while (i < n) {
+        out.push(sanitize_inline_text(raw_lines[i], cs));
+        i = i + 1;
+    };
+    return out;
+};
+
 fun split_words_ascii(text: str): vec[str] = {
     var raw: vec[u8] = .str_bytes(text);
     var n: int = .len(raw);
@@ -172,9 +251,9 @@ fun split_words_ascii(text: str): vec[str] = {
     return out;
 };
 
-// Soft-wrap lines at word boundaries to fit within text_limit display columns.
-fun wrap_text_lines(text: str, text_limit: int, wcfg: libunic::width::WidthConfig): vec[str] = {
-    var paras: vec[str] = split_lines_simple(text);
+// Soft-wrap sanitized lines at word boundaries to fit within text_limit display columns.
+fun wrap_text_lines(text: str, text_limit: int, wcfg: libunic::width::WidthConfig, cs: CharSet): vec[str] = {
+    var paras: vec[str] = split_and_sanitize_lines(text, cs);
     if (text_limit <= 0) {
         return paras;
     };
@@ -254,10 +333,10 @@ fun find_anchor_label(diag[bor]: Diagnostic, cache[bor]: SourceCache): opt[Label
     return fallback;
 };
 
-// Format canonical single-line transport output shared by TransportFirst, Compact, and render_transport.
-fun format_transport_line(diag[bor]: Diagnostic, cache[bor]: SourceCache): str = {
+// Format canonical single-line transport output with control bytes neutralized.
+fun format_transport_line_for_charset(diag[bor]: Diagnostic, cache[bor]: SourceCache, cs: CharSet): str = {
     if (.len(diag.transport_override) > 0) {
-        return diag.transport_override;
+        return sanitize_inline_text(diag.transport_override, cs);
     };
     var[mut] loc_prefix: str = "";
     when (find_anchor_label(diag, cache)) {
@@ -266,24 +345,30 @@ fun format_transport_line(diag[bor]: Diagnostic, cache[bor]: SourceCache): str =
                 on(f) {
                     var clamped: Span = clamp_span([bor]f, lbl.span);
                     var pos: TextPos = byte_to_pos([bor]f, clamped.start, DEFAULT_TAB_WIDTH, libunic::width::default_config());
-                    loc_prefix = f.name + ":" + std::fmt::int_to_str(pos.line) + ":" + std::fmt::int_to_str(pos.col) + ": ";
+                    loc_prefix = sanitize_inline_text(f.name, cs)
+                    + ":" + std::fmt::int_to_str(pos.line)
+                    + ":" + std::fmt::int_to_str(pos.col) + ": ";
                 }
                 * {}
             };
         }
         * {}
     };
-    var sev: str = severity_name([bor]diag.severity);
+    var sev: str = sanitize_inline_text(severity_name([bor]diag.severity), cs);
     var[mut] code_part: str = "";
     if (.len(diag.code) > 0) {
-        code_part = "[" + diag.code + "]";
+        code_part = "[" + sanitize_inline_text(diag.code, cs) + "]";
     };
-    return loc_prefix + sev + code_part + ": " + diag.message;
+    return loc_prefix + sev + code_part + ": " + sanitize_inline_text(diag.message, cs);
 };
 
-fun build_transport_row(diag[bor]: Diagnostic, cache[bor]: SourceCache): LayoutRow = {
+fun format_transport_line(diag[bor]: Diagnostic, cache[bor]: SourceCache): str = {
+    return format_transport_line_for_charset(diag, cache, CharSet::Unicode);
+};
+
+fun build_transport_row(diag[bor]: Diagnostic, cache[bor]: SourceCache, cs: CharSet): LayoutRow = {
     if (.len(diag.transport_override) > 0) {
-        return { segs = { seg_role(diag.transport_override, StyleRole::SeverityHeader) } };
+        return { segs = { seg_role(sanitize_inline_text(diag.transport_override, cs), StyleRole::SeverityHeader) } };
     };
     var[mut] segs: vec[StyledSeg] = {};
     when (find_anchor_label(diag, cache)) {
@@ -292,7 +377,9 @@ fun build_transport_row(diag[bor]: Diagnostic, cache[bor]: SourceCache): LayoutR
                 on(f) {
                     var clamped: Span = clamp_span([bor]f, lbl.span);
                     var pos: TextPos = byte_to_pos([bor]f, clamped.start, DEFAULT_TAB_WIDTH, libunic::width::default_config());
-                    var loc: str = f.name + ":" + std::fmt::int_to_str(pos.line) + ":" + std::fmt::int_to_str(pos.col) + ": ";
+                    var loc: str = sanitize_inline_text(f.name, cs)
+                    + ":" + std::fmt::int_to_str(pos.line)
+                    + ":" + std::fmt::int_to_str(pos.col) + ": ";
                     segs.push(seg_role(loc, StyleRole::Location));
                 }
                 * {}
@@ -300,23 +387,23 @@ fun build_transport_row(diag[bor]: Diagnostic, cache[bor]: SourceCache): LayoutR
         }
         * {}
     };
-    segs.push(seg_role(severity_name([bor]diag.severity), StyleRole::SeverityHeader));
+    segs.push(seg_role(sanitize_inline_text(severity_name([bor]diag.severity), cs), StyleRole::SeverityHeader));
     if (.len(diag.code) > 0) {
-        segs.push(seg_role("[" + diag.code + "]", StyleRole::Code));
+        segs.push(seg_role("[" + sanitize_inline_text(diag.code, cs) + "]", StyleRole::Code));
     };
     segs.push(seg_plain(": "));
-    segs.push(seg_role(diag.message, StyleRole::Message));
+    segs.push(seg_role(sanitize_inline_text(diag.message, cs), StyleRole::Message));
     return { segs = [mov]segs };
 };
 
-fun build_rich_header_row(diag[bor]: Diagnostic): LayoutRow = {
+fun build_rich_header_row(diag[bor]: Diagnostic, cs: CharSet): LayoutRow = {
     var[mut] segs: vec[StyledSeg] = {};
-    segs.push(seg_role(severity_name([bor]diag.severity), StyleRole::SeverityHeader));
+    segs.push(seg_role(sanitize_inline_text(severity_name([bor]diag.severity), cs), StyleRole::SeverityHeader));
     if (.len(diag.code) > 0) {
-        segs.push(seg_role("[" + diag.code + "]", StyleRole::Code));
+        segs.push(seg_role("[" + sanitize_inline_text(diag.code, cs) + "]", StyleRole::Code));
     };
     segs.push(seg_plain(": "));
-    segs.push(seg_role(diag.message, StyleRole::Message));
+    segs.push(seg_role(sanitize_inline_text(diag.message, cs), StyleRole::Message));
     return { segs = [mov]segs };
 };
 
@@ -332,8 +419,8 @@ fun vec_int_contains(xs[bor]: vec[int], target: int): bol = {
     return false;
 };
 
-// Collect valid file IDs referenced by diagnostic labels and fixes, primary file first.
-fun collect_file_ids(diag[bor]: Diagnostic, cache[bor]: SourceCache): vec[int] = {
+// Collect valid file IDs referenced by diagnostic labels (primary file first).
+fun collect_label_file_ids(diag[bor]: Diagnostic, cache[bor]: SourceCache): vec[int] = {
     var[mut] ids: vec[int] = {};
     when (find_anchor_label(diag, cache)) {
         on(lbl) {
@@ -355,22 +442,22 @@ fun collect_file_ids(diag[bor]: Diagnostic, cache[bor]: SourceCache): vec[int] =
         };
         i = i + 1;
     };
-    var n_fix: int = .len(diag.fixes);
-    i = 0;
-    while (i < n_fix) {
-        var n_ed: int = .len(diag.fixes[i].edits);
-        var[mut] j: int = 0;
-        while (j < n_ed) {
-            var fid: int = diag.fixes[i].edits[j].span.file_id;
-            when (cache_get(cache, fid)) {
-                on(_) {
-                    if (not vec_int_contains([bor]ids, fid)) {
-                        ids.push(fid);
-                    };
-                }
-                * {}
-            };
-            j = j + 1;
+    return ids;
+};
+
+fun collect_fix_file_ids_for(fix[bor]: FixSuggestion, cache[bor]: SourceCache): vec[int] = {
+    var[mut] ids: vec[int] = {};
+    var n_ed: int = .len(fix.edits);
+    var[mut] i: int = 0;
+    while (i < n_ed) {
+        var fid: int = fix.edits[i].span.file_id;
+        when (cache_get(cache, fid)) {
+            on(_) {
+                if (not vec_int_contains([bor]ids, fid)) {
+                    ids.push(fid);
+                };
+            }
+            * {}
         };
         i = i + 1;
     };
@@ -390,11 +477,19 @@ fun resolve_labels_for_file(
         if (lbl.span.file_id == file.id) {
             var clamped: Span = clamp_span(file, lbl.span);
             var sl: int = file_line_of_offset(file, clamped.start);
-            var el: int = file_line_of_offset(file, clamped.end);
+            var[mut] el: int = file_line_of_offset(file, clamped.end);
+            var[mut] eff_end: int = clamped.end;
+            if (clamped.end > clamped.start and el > sl and el >= 2) {
+                if (clamped.end == file.line_starts[el - 1]) {
+                    el = el - 1;
+                    var prev_b: Span = file_line_byte_bounds(file, el);
+                    eff_end = prev_b.end;
+                };
+            };
             var sc: int = display_col_of_offset(file, sl, clamped.start, cfg.tab_width, cfg.width_config);
-            var[mut] ec: int = display_col_of_offset(file, el, clamped.end, cfg.tab_width, cfg.width_config);
+            var[mut] ec: int = display_col_of_offset(file, el, eff_end, cfg.tab_width, cfg.width_config);
             var is_ml: bol = sl < el;
-            var is_pt: bol = (not is_ml) and (clamped.start == clamped.end or ec <= sc);
+            var is_pt: bol = (not is_ml) and (clamped.start == eff_end or ec <= sc);
             if (is_pt) {
                 ec = sc + 1;
             };
@@ -410,7 +505,7 @@ fun resolve_labels_for_file(
             out.push({
                 file_id = file.id,
                 start_byte = clamped.start,
-                end_byte = clamped.end,
+                end_byte = eff_end,
                 start_line = sl,
                 end_line = el,
                 start_col = sc,
@@ -622,46 +717,118 @@ fun find_ml_on_track_at_line(ml[bor]: vec[ResolvedLabel], track: int, line_no: i
     return nil;
 };
 
-// Build multi-line track gutter segments for a source line.
+// Emit top-pointer rows above line_no for spans starting at start_col > 0 or secondary same-line starts.
+fun emit_ml_pre_start_rows(
+    ml[bor]: vec[ResolvedLabel],
+    num_tracks: int,
+    line_no: int,
+    inline_start_track: int,
+    gutter_w: int,
+    g[bor]: Glyphs
+): vec[LayoutRow] = {
+    var[mut] rows: vec[LayoutRow] = {};
+    if (num_tracks <= 0) {
+        return rows;
+    };
+    var[mut] opened: vec[int] = {};
+    // Process outer tracks first (visual slot 0 -> num_tracks - 1).
+    var[mut] v_cur: int = 0;
+    while (v_cur < num_tracks) {
+        var t_cur: int = num_tracks - 1 - v_cur;
+        when (find_ml_on_track_at_line(ml, t_cur, line_no)) {
+            on(lbl) {
+                if (lbl.start_line == line_no and t_cur != inline_start_track) {
+                    var[mut] segs: vec[StyledSeg] = gutter_prefix_segs(0, gutter_w, false, g);
+                    var[mut] v: int = 0;
+                    while (v < v_cur) {
+                        var t: int = num_tracks - 1 - v;
+                        when (find_ml_on_track_at_line(ml, t, line_no)) {
+                            on(other) {
+                                if (other.start_line < line_no or vec_int_contains([bor]opened, t)) {
+                                    segs.push(seg_colored(g.vbar + " ", other.role, other.has_color, other.color));
+                                } else {
+                                    segs.push(seg_plain("  "));
+                                };
+                            }
+                            * {
+                                segs.push(seg_plain("  "));
+                            }
+                        };
+                        v = v + 1;
+                    };
+                    segs.push(seg_colored(g.ltop + g.hbar, lbl.role, lbl.has_color, lbl.color));
+                    v = v_cur + 1;
+                    while (v < num_tracks) {
+                        var t: int = num_tracks - 1 - v;
+                        var[mut] crosses: bol = false;
+                        when (find_ml_on_track_at_line(ml, t, line_no)) {
+                            on(other) {
+                                if (other.start_line < line_no or vec_int_contains([bor]opened, t)) {
+                                    crosses = true;
+                                };
+                            }
+                            * {}
+                        };
+                        if (crosses) {
+                            segs.push(seg_colored(g.xbar + g.hbar, lbl.role, lbl.has_color, lbl.color));
+                        } else {
+                            segs.push(seg_colored(g.hbar + g.hbar, lbl.role, lbl.has_color, lbl.color));
+                        };
+                        v = v + 1;
+                    };
+                    var tail: str = repeat_str(g.hbar, 2 + lbl.start_col) + g.rtop;
+                    segs.push(seg_colored(tail, lbl.role, lbl.has_color, lbl.color));
+                    rows.push({ segs = [mov]segs });
+                    opened.push(t_cur);
+                };
+            }
+            * {}
+        };
+        v_cur = v_cur + 1;
+    };
+    return rows;
+};
+
+// Pick the single innermost track starting at start_col == 0 on line_no (rendered inline with ╭─▶).
+fun pick_inline_start_track(ml[bor]: vec[ResolvedLabel], num_tracks: int, line_no: int): int = {
+    var[mut] v: int = num_tracks - 1;
+    while (v >= 0) {
+        var t: int = num_tracks - 1 - v;
+        when (find_ml_on_track_at_line(ml, t, line_no)) {
+            on(lbl) {
+                if (lbl.start_line == line_no and lbl.start_col == 0) {
+                    return t;
+                };
+            }
+            * {}
+        };
+        v = v - 1;
+    };
+    return 0 - 1;
+};
+
+// Build multi-line track gutter segments for a source line with crossing glyphs.
 fun build_ml_source_prefix(
     ml[bor]: vec[ResolvedLabel],
     num_tracks: int,
     line_no: int,
+    inline_start_track: int,
     g[bor]: Glyphs
 ): vec[StyledSeg] = {
     var[mut] segs: vec[StyledSeg] = {};
     if (num_tracks <= 0) {
         return segs;
     };
-    var[mut] hit_v: int = 0 - 1;
-    var[mut] hit_lbl: opt[ResolvedLabel] = nil;
-    var[mut] v: int = 0;
-    while (v < num_tracks) {
-        var t: int = num_tracks - 1 - v;
-        when (find_ml_on_track_at_line(ml, t, line_no)) {
-            on(lbl) {
-                if (lbl.start_line == line_no) {
-                    hit_v = v;
-                    hit_lbl = lbl;
-                };
-            }
-            * {}
-        };
-        v = v + 1;
-    };
-    if (hit_v >= 0) {
-        when (hit_lbl) {
+    if (inline_start_track >= 0) {
+        var hit_v: int = num_tracks - 1 - inline_start_track;
+        when (find_ml_on_track_at_line(ml, inline_start_track, line_no)) {
             on(h) {
-                v = 0;
+                var[mut] v: int = 0;
                 while (v < hit_v) {
                     var t: int = num_tracks - 1 - v;
                     when (find_ml_on_track_at_line(ml, t, line_no)) {
                         on(other) {
-                            if (other.start_line == line_no) {
-                                segs.push(seg_colored(g.ltop + " ", other.role, other.has_color, other.color));
-                            } else {
-                                segs.push(seg_colored(g.vbar + " ", other.role, other.has_color, other.color));
-                            };
+                            segs.push(seg_colored(g.vbar + " ", other.role, other.has_color, other.color));
                         }
                         * {
                             segs.push(seg_plain("  "));
@@ -669,15 +836,29 @@ fun build_ml_source_prefix(
                     };
                     v = v + 1;
                 };
-                var rem_bars: int = ((num_tracks - 1 - hit_v) * 2) + 1;
-                var arm: str = g.ltop + repeat_str(g.hbar, rem_bars) + g.rarrow + " ";
-                segs.push(seg_colored(arm, h.role, h.has_color, h.color));
+                segs.push(seg_colored(g.ltop + g.hbar, h.role, h.has_color, h.color));
+                v = hit_v + 1;
+                while (v < num_tracks) {
+                    var t: int = num_tracks - 1 - v;
+                    var[mut] crosses: bol = false;
+                    when (find_ml_on_track_at_line(ml, t, line_no)) {
+                        on(_) { crosses = true; }
+                        * {}
+                    };
+                    if (crosses) {
+                        segs.push(seg_colored(g.xbar + g.hbar, h.role, h.has_color, h.color));
+                    } else {
+                        segs.push(seg_colored(g.hbar + g.hbar, h.role, h.has_color, h.color));
+                    };
+                    v = v + 1;
+                };
+                segs.push(seg_colored(g.rarrow + " ", h.role, h.has_color, h.color));
             }
             * {}
         };
         return segs;
     };
-    v = 0;
+    var[mut] v: int = 0;
     while (v < num_tracks) {
         var t: int = num_tracks - 1 - v;
         when (find_ml_on_track_at_line(ml, t, line_no)) {
@@ -694,12 +875,11 @@ fun build_ml_source_prefix(
     return segs;
 };
 
-// Build passive multi-line continuation columns for underline, connector, and skip rows.
+// Build passive multi-line continuation columns for inline underline and connector rows.
 fun build_ml_cont_prefix(
     ml[bor]: vec[ResolvedLabel],
     num_tracks: int,
     line_no: int,
-    strict_after: bol,
     g[bor]: Glyphs
 ): vec[StyledSeg] = {
     var[mut] segs: vec[StyledSeg] = {};
@@ -709,26 +889,70 @@ fun build_ml_cont_prefix(
     var[mut] v: int = 0;
     while (v < num_tracks) {
         var t: int = num_tracks - 1 - v;
-        var[mut] active: bol = false;
-        var[mut] found_lbl: opt[ResolvedLabel] = nil;
         when (find_ml_on_track_at_line(ml, t, line_no)) {
             on(lbl) {
-                if (strict_after) {
-                    if (lbl.end_line > line_no) {
-                        active = true;
-                        found_lbl = lbl;
-                    };
-                } else {
+                segs.push(seg_colored(g.vbar + " ", lbl.role, lbl.has_color, lbl.color));
+            }
+            * {
+                segs.push(seg_plain("  "));
+            }
+        };
+        v = v + 1;
+    };
+    segs.push(seg_plain("  "));
+    return segs;
+};
+
+// Build gap skip row without trailing whitespace after the last active track.
+fun build_gap_skip_row(
+    ml[bor]: vec[ResolvedLabel],
+    num_tracks: int,
+    prev_hi: int,
+    gutter_w: int,
+    g[bor]: Glyphs
+): LayoutRow = {
+    var[mut] last_active_v: int = 0 - 1;
+    var[mut] v: int = 0;
+    while (v < num_tracks) {
+        var t: int = num_tracks - 1 - v;
+        when (find_ml_on_track_at_line(ml, t, prev_hi)) {
+            on(lbl) {
+                if (lbl.end_line > prev_hi) {
+                    last_active_v = v;
+                };
+            }
+            * {}
+        };
+        v = v + 1;
+    };
+    var[mut] segs: vec[StyledSeg] = {};
+    if (last_active_v < 0) {
+        segs.push(seg_role(repeat_str(" ", gutter_w) + " " + g.vbar_break, StyleRole::GutterSkip));
+        return { segs = [mov]segs };
+    };
+    segs.push(seg_role(repeat_str(" ", gutter_w) + " " + g.vbar_break + " ", StyleRole::GutterSkip));
+    v = 0;
+    while (v <= last_active_v) {
+        var t: int = num_tracks - 1 - v;
+        var[mut] active: bol = false;
+        var[mut] found: opt[ResolvedLabel] = nil;
+        when (find_ml_on_track_at_line(ml, t, prev_hi)) {
+            on(lbl) {
+                if (lbl.end_line > prev_hi) {
                     active = true;
-                    found_lbl = lbl;
+                    found = lbl;
                 };
             }
             * {}
         };
         if (active) {
-            when (found_lbl) {
+            when (found) {
                 on(lbl) {
-                    segs.push(seg_colored(g.vbar + " ", lbl.role, lbl.has_color, lbl.color));
+                    if (v == last_active_v) {
+                        segs.push(seg_colored(g.vbar, lbl.role, lbl.has_color, lbl.color));
+                    } else {
+                        segs.push(seg_colored(g.vbar + " ", lbl.role, lbl.has_color, lbl.color));
+                    };
                 }
                 * {}
             };
@@ -737,8 +961,7 @@ fun build_ml_cont_prefix(
         };
         v = v + 1;
     };
-    segs.push(seg_plain("  "));
-    return segs;
+    return { segs = [mov]segs };
 };
 
 fun append_segs(dst[bor]: vec[StyledSeg], extra[bor]: vec[StyledSeg]): vec[StyledSeg] = {
@@ -801,11 +1024,12 @@ fun assign_inline_tiers(
     return out;
 };
 
-// Emit underline and right-to-left non-crossing connector rows for one tier of inline labels.
+// Emit underline and right-to-left non-crossing connector rows (supporting multi-line messages).
 fun emit_inline_tier_rows(
     tier_labels[bor]: vec[ResolvedLabel],
     gutter_w: int,
     ml_prefix[bor]: vec[StyledSeg],
+    cs: CharSet,
     g[bor]: Glyphs
 ): vec[LayoutRow] = {
     var[mut] rows: vec[LayoutRow] = {};
@@ -816,7 +1040,6 @@ fun emit_inline_tier_rows(
     var base_gutter: vec[StyledSeg] = gutter_prefix_segs(0, gutter_w, false, g);
     var base_prefix: vec[StyledSeg] = append_segs([bor]base_gutter, ml_prefix);
 
-    // Underline bar row.
     var[mut] bar_segs: vec[StyledSeg] = base_prefix;
     var[mut] cursor: int = 0;
     var[mut] i: int = 0;
@@ -861,7 +1084,6 @@ fun emit_inline_tier_rows(
     };
     rows.push({ segs = [mov]bar_segs });
 
-    // Collect messaged labels for right-to-left stem drops.
     var[mut] msged: vec[ResolvedLabel] = {};
     i = 0;
     while (i < n) {
@@ -873,42 +1095,58 @@ fun emit_inline_tier_rows(
     var m: int = .len(msged);
     var[mut] k: int = m - 1;
     while (k >= 0) {
-        var[mut] c_segs: vec[StyledSeg] = base_prefix;
-        var[mut] col: int = 0;
-        var[mut] j: int = 0;
-        while (j < k) {
-            var prev: ResolvedLabel = msged[j];
-            if (prev.anchor > col) {
-                c_segs.push(seg_plain(repeat_str(" ", prev.anchor - col)));
-                col = prev.anchor;
-            };
-            if (prev.anchor == col) {
-                c_segs.push(seg_colored(g.vbar, prev.role, prev.has_color, prev.color));
-                col = col + 1;
-            };
-            j = j + 1;
-        };
         var target: ResolvedLabel = msged[k];
-        if (target.anchor > col) {
-            c_segs.push(seg_plain(repeat_str(" ", target.anchor - col)));
+        var msg_lines: vec[str] = split_and_sanitize_lines(target.message, cs);
+        var n_mlines: int = .len(msg_lines);
+        var[mut] li: int = 0;
+        while (li < n_mlines) {
+            var[mut] c_segs: vec[StyledSeg] = base_prefix;
+            var[mut] col: int = 0;
+            var[mut] j: int = 0;
+            while (j < k) {
+                var prev: ResolvedLabel = msged[j];
+                if (prev.anchor > col) {
+                    c_segs.push(seg_plain(repeat_str(" ", prev.anchor - col)));
+                    col = prev.anchor;
+                };
+                if (prev.anchor == col) {
+                    c_segs.push(seg_colored(g.vbar, prev.role, prev.has_color, prev.color));
+                    col = col + 1;
+                };
+                j = j + 1;
+            };
+            if (li == 0) {
+                if (target.anchor > col) {
+                    c_segs.push(seg_plain(repeat_str(" ", target.anchor - col)));
+                };
+                var conn: str = g.lbot + g.hbar + g.hbar + " " + msg_lines[0];
+                c_segs.push(seg_colored(conn, target.role, target.has_color, target.color));
+            } else {
+                var align_col: int = target.anchor + 4;
+                if (align_col > col) {
+                    c_segs.push(seg_plain(repeat_str(" ", align_col - col)));
+                };
+                c_segs.push(seg_colored(msg_lines[li], target.role, target.has_color, target.color));
+            };
+            rows.push({ segs = [mov]c_segs });
+            li = li + 1;
         };
-        var conn: str = g.lbot + g.hbar + g.hbar + " " + target.message;
-        c_segs.push(seg_colored(conn, target.role, target.has_color, target.color));
-        rows.push({ segs = [mov]c_segs });
         k = k - 1;
     };
     return rows;
 };
 
-// Emit closing horizontal bar row for a multi-line span ending on line_no.
-fun emit_ml_end_row(
+// Emit closing horizontal bar row(s) with crossing glyphs and multi-line message support.
+fun emit_ml_end_rows(
     ml[bor]: vec[ResolvedLabel],
     num_tracks: int,
     ending[bor]: ResolvedLabel,
     line_no: int,
     gutter_w: int,
+    cs: CharSet,
     g[bor]: Glyphs
-): LayoutRow = {
+): vec[LayoutRow] = {
+    var[mut] rows: vec[LayoutRow] = {};
     var[mut] segs: vec[StyledSeg] = gutter_prefix_segs(0, gutter_w, false, g);
     var end_v: int = num_tracks - 1 - ending.track;
     var[mut] v: int = 0;
@@ -928,24 +1166,84 @@ fun emit_ml_end_row(
         };
         v = v + 1;
     };
-    var to_src_cols: int = ((num_tracks - 1 - end_v) * 2) + 3;
+    segs.push(seg_colored(g.lbot + g.hbar, ending.role, ending.has_color, ending.color));
+    v = end_v + 1;
+    while (v < num_tracks) {
+        var t: int = num_tracks - 1 - v;
+        var[mut] crosses: bol = false;
+        when (find_ml_on_track_at_line(ml, t, line_no)) {
+            on(other) {
+                if (other.end_line > line_no) {
+                    crosses = true;
+                };
+            }
+            * {}
+        };
+        if (crosses) {
+            segs.push(seg_colored(g.xbar + g.hbar, ending.role, ending.has_color, ending.color));
+        } else {
+            segs.push(seg_colored(g.hbar + g.hbar, ending.role, ending.has_color, ending.color));
+        };
+        v = v + 1;
+    };
     var[mut] end_col: int = ending.end_col;
     if (end_col > 0) {
         end_col = end_col - 1;
     };
-    var bar_len: int = to_src_cols + end_col;
-    var[mut] tail: str = g.lbot + repeat_str(g.hbar, bar_len) + g.uarrow;
+    var bridge_bar: str = repeat_str(g.hbar, 2 + end_col) + g.uarrow;
+    var msg_lines: vec[str] = split_and_sanitize_lines(ending.message, cs);
     if (.len(ending.message) > 0) {
-        tail = tail + " " + ending.message;
+        segs.push(seg_colored(bridge_bar + " " + msg_lines[0], ending.role, ending.has_color, ending.color));
+    } else {
+        segs.push(seg_colored(bridge_bar, ending.role, ending.has_color, ending.color));
     };
-    segs.push(seg_colored(tail, ending.role, ending.has_color, ending.color));
-    return { segs = [mov]segs };
+    rows.push({ segs = [mov]segs });
+
+    // Multi-line continuation rows for ending.message aligned beneath msg_lines[0].
+    if (.len(ending.message) > 0 and .len(msg_lines) > 1) {
+        var msg_indent: int = 2 + end_col + 2;
+        var[mut] li: int = 1;
+        while (li < .len(msg_lines)) {
+            var[mut] csegs: vec[StyledSeg] = gutter_prefix_segs(0, gutter_w, false, g);
+            v = 0;
+            while (v < num_tracks) {
+                var t: int = num_tracks - 1 - v;
+                var[mut] still_open: bol = false;
+                var[mut] active_lbl: opt[ResolvedLabel] = nil;
+                when (find_ml_on_track_at_line(ml, t, line_no)) {
+                    on(other) {
+                        if (other.end_line > line_no or (other.end_line == line_no and other.track > ending.track)) {
+                            still_open = true;
+                            active_lbl = other;
+                        };
+                    }
+                    * {}
+                };
+                if (still_open) {
+                    when (active_lbl) {
+                        on(other) {
+                            csegs.push(seg_colored(g.vbar + " ", other.role, other.has_color, other.color));
+                        }
+                        * {}
+                    };
+                } else {
+                    csegs.push(seg_plain("  "));
+                };
+                v = v + 1;
+            };
+            csegs.push(seg_plain(repeat_str(" ", msg_indent)));
+            csegs.push(seg_colored(msg_lines[li], ending.role, ending.has_color, ending.color));
+            rows.push({ segs = [mov]csegs });
+            li = li + 1;
+        };
+    };
+    return rows;
 };
 
 fun emit_footer_items(
     diag[bor]: Diagnostic,
     cache[bor]: SourceCache,
-    file_ids[bor]: vec[int],
+    label_file_ids[bor]: vec[int],
     gutter_w: int,
     cfg[bor]: RenderConfig,
     g[bor]: Glyphs,
@@ -961,13 +1259,14 @@ fun emit_footer_items(
         rows.push({ segs = [mov]blank_g });
     };
 
-    // Inline Fix-It diff previews.
+    // Inline Fix-It diff previews with per-file headers and inline column carets.
     if (cfg.show_fix_diffs) {
         var nf: int = .len(diag.fixes);
         var[mut] fi: int = 0;
         while (fi < nf) {
             var fix: FixSuggestion = diag.fixes[fi];
-            var hdr_text: str = fix.message + " (" + applicability_name([bor]fix.applicability) + "):";
+            var hdr_text: str = sanitize_inline_text(fix.message, cfg.charset)
+            + " (" + applicability_name([bor]fix.applicability) + "):";
             var[mut] hsegs: vec[StyledSeg] = {};
             if (in_box) {
                 hsegs = gutter_prefix_segs(0, gutter_w, false, g);
@@ -976,10 +1275,14 @@ fun emit_footer_items(
             hsegs.push(seg_plain(hdr_text));
             rows.push({ segs = [mov]hsegs });
 
-            var n_ids: int = .len(file_ids);
+            var fids: vec[int] = collect_fix_file_ids_for([bor]fix, cache);
+            var n_ids: int = .len(fids);
+            var need_file_hdr: bol = n_ids > 1
+            or .len(label_file_ids) == 0
+            or (.len(label_file_ids) == 1 and n_ids == 1 and fids[0] != label_file_ids[0]);
             var[mut] fidx: int = 0;
             while (fidx < n_ids) {
-                when (cache_get(cache, file_ids[fidx])) {
+                when (cache_get(cache, fids[fidx])) {
                     on(file) {
                         var dlines: vec[FixDiffLine] = build_fix_preview_for_charset(
                             [bor]file,
@@ -988,6 +1291,14 @@ fun emit_footer_items(
                             cfg.width_config,
                             cfg.charset
                         );
+                        if (.len(dlines) > 0 and need_file_hdr) {
+                            var[mut] fhdr: vec[StyledSeg] = {};
+                            if (in_box) {
+                                fhdr = gutter_prefix_segs(0, gutter_w, false, g);
+                            };
+                            fhdr.push(seg_role("in " + sanitize_inline_text(file.name, cfg.charset) + ":", StyleRole::Location));
+                            rows.push({ segs = [mov]fhdr });
+                        };
                         var nd: int = .len(dlines);
                         var[mut] di: int = 0;
                         while (di < nd) {
@@ -995,6 +1306,8 @@ fun emit_footer_items(
                             var[mut] dsegs: vec[StyledSeg] = {};
                             if (in_box) {
                                 dsegs = gutter_prefix_segs(dl.line_no, gutter_w, cfg.show_line_numbers, g);
+                            } else if (cfg.show_line_numbers) {
+                                dsegs.push(seg_role(pad_left_spaces(std::fmt::int_to_str(dl.line_no), gutter_w) + " " + g.vbar + " ", StyleRole::Gutter));
                             };
                             if (dl.kind == 1) {
                                 dsegs.push(seg_role("- " + dl.text, StyleRole::DiffRemoved));
@@ -1004,6 +1317,23 @@ fun emit_footer_items(
                                 dsegs.push(seg_role("  " + dl.text, StyleRole::SourceText));
                             };
                             rows.push({ segs = [mov]dsegs });
+
+                            if ((dl.kind == 1 or dl.kind == 2) and dl.caret_end_col > dl.caret_start_col) {
+                                var[mut] csegs: vec[StyledSeg] = {};
+                                if (in_box) {
+                                    csegs = gutter_prefix_segs(0, gutter_w, false, g);
+                                } else if (cfg.show_line_numbers) {
+                                    csegs.push(seg_role(repeat_str(" ", gutter_w) + " " + g.vbar + " ", StyleRole::Gutter));
+                                };
+                                csegs.push(seg_plain(repeat_str(" ", 2 + dl.caret_start_col)));
+                                var cw: int = dl.caret_end_col - dl.caret_start_col;
+                                if (dl.kind == 1) {
+                                    csegs.push(seg_role(repeat_str("-", cw), StyleRole::DiffRemoved));
+                                } else {
+                                    csegs.push(seg_role(repeat_str("+", cw), StyleRole::DiffAdded));
+                                };
+                                rows.push({ segs = [mov]csegs });
+                            };
                             di = di + 1;
                         };
                     }
@@ -1020,7 +1350,7 @@ fun emit_footer_items(
     var nn: int = .len(diag.notes);
     var[mut] ni: int = 0;
     while (ni < nn) {
-        var nlines: vec[str] = wrap_text_lines(diag.notes[ni], wrap_lim, cfg.width_config);
+        var nlines: vec[str] = wrap_text_lines(diag.notes[ni], wrap_lim, cfg.width_config, cfg.charset);
         var[mut] li: int = 0;
         while (li < .len(nlines)) {
             var[mut] nsegs: vec[StyledSeg] = {};
@@ -1043,7 +1373,7 @@ fun emit_footer_items(
     var nh: int = .len(diag.helps);
     var[mut] hi: int = 0;
     while (hi < nh) {
-        var hlines: vec[str] = wrap_text_lines(diag.helps[hi], wrap_lim, cfg.width_config);
+        var hlines: vec[str] = wrap_text_lines(diag.helps[hi], wrap_lim, cfg.width_config, cfg.charset);
         var[mut] li: int = 0;
         while (li < .len(hlines)) {
             var[mut] hsegs: vec[StyledSeg] = {};
@@ -1062,7 +1392,7 @@ fun emit_footer_items(
         hi = hi + 1;
     };
 
-    // Documentation URL with optional OSC 8 hyperlink.
+    // Documentation URL with sanitized display text and control-stripped OSC 8 target.
     if (.len(diag.doc_url) > 0) {
         var[mut] usegs: vec[StyledSeg] = {};
         if (in_box) {
@@ -1071,9 +1401,9 @@ fun emit_footer_items(
         usegs.push(seg_role("Docs: ", StyleRole::NoteLabel));
         var[mut] link_target: str = "";
         if (cfg.hyperlinks) {
-            link_target = diag.doc_url;
+            link_target = sanitize_osc8_url(diag.doc_url);
         };
-        usegs.push(seg_link(diag.doc_url, StyleRole::DocLink, link_target));
+        usegs.push(seg_link(sanitize_inline_text(diag.doc_url, cfg.charset), StyleRole::DocLink, link_target));
         rows.push({ segs = [mov]usegs });
     };
 
@@ -1105,33 +1435,24 @@ fun build_layout_single(
     var[mut] rows: vec[LayoutRow] = {};
 
     if (renderer_style_tag([bor]cfg.style) == 2) {
-        rows.push(build_transport_row(diag, cache));
+        rows.push(build_transport_row(diag, cache, cfg.charset));
         return { rows = [mov]rows };
     };
 
     if (renderer_style_tag([bor]cfg.style) == 1) {
-        rows.push(build_transport_row(diag, cache));
+        rows.push(build_transport_row(diag, cache, cfg.charset));
     } else {
-        rows.push(build_rich_header_row(diag));
+        rows.push(build_rich_header_row(diag, cfg.charset));
     };
 
-    var file_ids: vec[int] = collect_file_ids(diag, cache);
-    var n_files: int = .len(file_ids);
-    if (n_files == 0) {
-        var frows: vec[LayoutRow] = emit_footer_items(diag, cache, [bor]file_ids, 2, cfg, [bor]g, false);
-        var[mut] fi: int = 0;
-        while (fi < .len(frows)) {
-            rows.push(frows[fi]);
-            fi = fi + 1;
-        };
-        return { rows = [mov]rows };
-    };
+    var label_file_ids: vec[int] = collect_label_file_ids(diag, cache);
+    var n_files: int = .len(label_file_ids);
 
-    // Determine consistent gutter width across all files, labels, and fix previews.
+    // Determine consistent gutter width across labeled files and all fix previews.
     var[mut] max_ln: int = 1;
     var[mut] f_i: int = 0;
     while (f_i < n_files) {
-        when (cache_get(cache, file_ids[f_i])) {
+        when (cache_get(cache, label_file_ids[f_i])) {
             on(file) {
                 var rlbls: vec[ResolvedLabel] = resolve_labels_for_file(diag, [bor]file, cfg);
                 var wins: vec[LineWindow] = compute_line_windows([bor]rlbls, file_line_count([bor]file), cfg);
@@ -1141,9 +1462,19 @@ fun build_layout_single(
                         max_ln = last_hi;
                     };
                 };
-                if (cfg.show_fix_diffs) {
-                    var[mut] fi: int = 0;
-                    while (fi < .len(diag.fixes)) {
+            }
+            * {}
+        };
+        f_i = f_i + 1;
+    };
+    if (cfg.show_fix_diffs) {
+        var[mut] fi: int = 0;
+        while (fi < .len(diag.fixes)) {
+            var fix_fids: vec[int] = collect_fix_file_ids_for([bor]diag.fixes[fi], cache);
+            var[mut] ffi: int = 0;
+            while (ffi < .len(fix_fids)) {
+                when (cache_get(cache, fix_fids[ffi])) {
+                    on(file) {
                         var flines: vec[FixDiffLine] = build_fix_preview_for_charset(
                             [bor]file,
                             [bor]diag.fixes[fi],
@@ -1158,26 +1489,35 @@ fun build_layout_single(
                             };
                             di = di + 1;
                         };
-                        fi = fi + 1;
-                    };
+                    }
+                    * {}
                 };
-            }
-            * {}
+                ffi = ffi + 1;
+            };
+            fi = fi + 1;
         };
-        f_i = f_i + 1;
     };
     var gutter_w: int = gutter_width_for_line(max_ln);
 
+    if (n_files == 0) {
+        var frows: vec[LayoutRow] = emit_footer_items(diag, cache, [bor]label_file_ids, gutter_w, cfg, [bor]g, false);
+        var[mut] fi: int = 0;
+        while (fi < .len(frows)) {
+            rows.push(frows[fi]);
+            fi = fi + 1;
+        };
+        return { rows = [mov]rows };
+    };
+
     f_i = 0;
     while (f_i < n_files) {
-        when (cache_get(cache, file_ids[f_i])) {
+        when (cache_get(cache, label_file_ids[f_i])) {
             on(file) {
                 var rlbls: vec[ResolvedLabel] = resolve_labels_for_file(diag, [bor]file, cfg);
                 var ml: vec[ResolvedLabel] = allocate_multiline_tracks([bor]rlbls);
                 var num_tracks: int = count_tracks([bor]ml);
                 var wins: vec[LineWindow] = compute_line_windows([bor]rlbls, file_line_count([bor]file), cfg);
 
-                // File location header.
                 var[mut] h_line: int = 1;
                 var[mut] h_col: int = 1;
                 if (.len(rlbls) > 0) {
@@ -1200,35 +1540,33 @@ fun build_layout_single(
                 };
                 var[mut] h_segs: vec[StyledSeg] = {};
                 h_segs.push(seg_role(repeat_str(" ", gutter_w + 1) + corner + g.hbar + g.lbox + " ", StyleRole::Gutter));
-                h_segs.push(seg_role(file.name + ":" + std::fmt::int_to_str(h_line) + ":" + std::fmt::int_to_str(h_col), StyleRole::Location));
+                h_segs.push(seg_role(sanitize_inline_text(file.name, cfg.charset) + ":" + std::fmt::int_to_str(h_line) + ":" + std::fmt::int_to_str(h_col), StyleRole::Location));
                 h_segs.push(seg_role(" " + g.rbox, StyleRole::Gutter));
                 rows.push({ segs = [mov]h_segs });
 
-                // Visible line windows and collapsed gaps.
                 var nw: int = .len(wins);
                 var[mut] wi: int = 0;
                 while (wi < nw) {
                     if (wi > 0) {
-                        var[mut] skip_segs: vec[StyledSeg] = {};
-                        if (num_tracks > 0) {
-                            skip_segs.push(seg_role(repeat_str(" ", gutter_w) + " " + g.vbar_break + " ", StyleRole::GutterSkip));
-                            var skip_ml: vec[StyledSeg] = build_ml_cont_prefix([bor]ml, num_tracks, wins[wi - 1].hi, true, [bor]g);
-                            skip_segs = append_segs([bor]skip_segs, [bor]skip_ml);
-                        } else {
-                            skip_segs.push(seg_role(repeat_str(" ", gutter_w) + " " + g.vbar_break, StyleRole::GutterSkip));
-                        };
-                        rows.push({ segs = [mov]skip_segs });
+                        rows.push(build_gap_skip_row([bor]ml, num_tracks, wins[wi - 1].hi, gutter_w, [bor]g));
                     };
                     var[mut] ln: int = wins[wi].lo;
                     while (ln <= wins[wi].hi) {
+                        var inline_track: int = pick_inline_start_track([bor]ml, num_tracks, ln);
+                        var pre_rows: vec[LayoutRow] = emit_ml_pre_start_rows([bor]ml, num_tracks, ln, inline_track, gutter_w, [bor]g);
+                        var[mut] pr: int = 0;
+                        while (pr < .len(pre_rows)) {
+                            rows.push(pre_rows[pr]);
+                            pr = pr + 1;
+                        };
+
                         var dl: DisplayLine = expand_display_line_for_charset([bor]file, ln, cfg.tab_width, cfg.width_config, cfg.charset);
                         var[mut] src_segs: vec[StyledSeg] = gutter_prefix_segs(ln, gutter_w, cfg.show_line_numbers, [bor]g);
-                        var ml_pref: vec[StyledSeg] = build_ml_source_prefix([bor]ml, num_tracks, ln, [bor]g);
+                        var ml_pref: vec[StyledSeg] = build_ml_source_prefix([bor]ml, num_tracks, ln, inline_track, [bor]g);
                         src_segs = append_segs([bor]src_segs, [bor]ml_pref);
                         src_segs.push(seg_role(dl.rendered, StyleRole::SourceText));
                         rows.push({ segs = [mov]src_segs });
 
-                        // Inline labels on this line.
                         var[mut] on_line: vec[ResolvedLabel] = {};
                         var[mut] li: int = 0;
                         while (li < .len(rlbls)) {
@@ -1247,7 +1585,7 @@ fun build_layout_single(
                                 };
                                 li = li + 1;
                             };
-                            var ml_cont: vec[StyledSeg] = build_ml_cont_prefix([bor]ml, num_tracks, ln, false, [bor]g);
+                            var ml_cont: vec[StyledSeg] = build_ml_cont_prefix([bor]ml, num_tracks, ln, [bor]g);
                             var[mut] t: int = 0;
                             while (t <= max_tier) {
                                 var[mut] t_lbls: vec[ResolvedLabel] = {};
@@ -1258,7 +1596,7 @@ fun build_layout_single(
                                     };
                                     li = li + 1;
                                 };
-                                var t_rows: vec[LayoutRow] = emit_inline_tier_rows([bor]t_lbls, gutter_w, [bor]ml_cont, [bor]g);
+                                var t_rows: vec[LayoutRow] = emit_inline_tier_rows([bor]t_lbls, gutter_w, [bor]ml_cont, cfg.charset, [bor]g);
                                 var[mut] ri: int = 0;
                                 while (ri < .len(t_rows)) {
                                     rows.push(t_rows[ri]);
@@ -1268,13 +1606,17 @@ fun build_layout_single(
                             };
                         };
 
-                        // Multi-line spans ending on this line (innermost track first).
                         var[mut] tk: int = 0;
                         while (tk < num_tracks) {
                             var[mut] mi: int = 0;
                             while (mi < .len(ml)) {
                                 if (ml[mi].track == tk and ml[mi].end_line == ln) {
-                                    rows.push(emit_ml_end_row([bor]ml, num_tracks, [bor]ml[mi], ln, gutter_w, [bor]g));
+                                    var erows: vec[LayoutRow] = emit_ml_end_rows([bor]ml, num_tracks, [bor]ml[mi], ln, gutter_w, cfg.charset, [bor]g);
+                                    var[mut] ei: int = 0;
+                                    while (ei < .len(erows)) {
+                                        rows.push(erows[ei]);
+                                        ei = ei + 1;
+                                    };
                                 };
                                 mi = mi + 1;
                             };
@@ -1290,7 +1632,7 @@ fun build_layout_single(
         f_i = f_i + 1;
     };
 
-    var foot_rows: vec[LayoutRow] = emit_footer_items(diag, cache, [bor]file_ids, gutter_w, cfg, [bor]g, true);
+    var foot_rows: vec[LayoutRow] = emit_footer_items(diag, cache, [bor]label_file_ids, gutter_w, cfg, [bor]g, true);
     var[mut] fr: int = 0;
     while (fr < .len(foot_rows)) {
         rows.push(foot_rows[fr]);

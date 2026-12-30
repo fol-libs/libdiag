@@ -90,20 +90,31 @@ fun severity_header_style(sev[bor]: Severity, theme[bor]: DiagTheme): libcolr::S
     };
 };
 
+fun severity_primary_style(sev[bor]: Severity, theme[bor]: DiagTheme): libcolr::Style = {
+    when (sev) {
+        is(Severity::Error) { return theme.primary_label; }
+        is(Severity::Warning) { return theme.warning_header; }
+        is(Severity::Note) { return theme.note_header; }
+        is(Severity::Help) { return theme.help_header; }
+        is(Severity::Advice) { return theme.advice_header; }
+        is(Severity::Custom(_)) { return theme.custom_header; }
+    };
+};
+
 fun style_for_seg(seg[bor]: StyledSeg, sev[bor]: Severity, theme[bor]: DiagTheme): libcolr::Style = {
     var[mut] st: libcolr::Style = libcolr::style_default();
     when (seg.role) {
         is(StyleRole::Plain) { st = libcolr::style_default(); }
         is(StyleRole::SeverityHeader) { st = severity_header_style(sev, theme); }
-        is(StyleRole::Code) { st = theme.code; }
+        is(StyleRole::Code) { st = severity_header_style(sev, theme); }
         is(StyleRole::Message) { st = theme.message; }
         is(StyleRole::Location) { st = theme.location; }
         is(StyleRole::Gutter) { st = theme.gutter; }
         is(StyleRole::GutterSkip) { st = theme.gutter_skip; }
         is(StyleRole::SourceText) { st = theme.source_text; }
-        is(StyleRole::PrimaryLabel) { st = theme.primary_label; }
+        is(StyleRole::PrimaryLabel) { st = severity_primary_style(sev, theme); }
         is(StyleRole::SecondaryLabel) { st = theme.secondary_label; }
-        is(StyleRole::CustomLabel) { st = theme.primary_label; }
+        is(StyleRole::CustomLabel) { st = severity_primary_style(sev, theme); }
         is(StyleRole::NoteLabel) { st = theme.note_label; }
         is(StyleRole::HelpLabel) { st = theme.help_label; }
         is(StyleRole::DiffRemoved) { st = theme.diff_removed; }

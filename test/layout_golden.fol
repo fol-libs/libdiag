@@ -79,9 +79,9 @@ pro[] test_golden_multiline_and_gaps(): int = {
     .with_primary(libdiag::span_new(0, 10, 116), "unexpected token; expected `fi`")
     .with_note("`if` opened at deploy.sh:2:1");
     var out4: str = libdiag::render_plain([bor]d4, [bor]c4, [bor]cfg);
-    bad = bad + expect_true("golden 4 & 12: multi-line span draws ╭─▶, · skip, and ╰──▲", std::strn::contains(out4, " 2 │ ╭─▶ if [ -f \"$cfg\" ]; then") and std::strn::contains(out4, "   · │") and std::strn::contains(out4, "10 │ │   done") and std::strn::contains(out4, "   │ ╰──────▲ unexpected token; expected `fi`") and std::strn::contains(out4, "   │ Note: `if` opened at deploy.sh:2:1"));
+    bad = bad + expect_true("golden 4 & 12: multi-line span draws ╭─▶, trimmed · │ skip, and ╰──▲", std::strn::contains(out4, " 2 │ ╭─▶ if [ -f \"$cfg\" ]; then") and std::strn::contains(out4, "   · │\n") and not std::strn::contains(out4, "   · │ ") and std::strn::contains(out4, "10 │ │   done") and std::strn::contains(out4, "   │ ╰──────▲ unexpected token; expected `fi`") and std::strn::contains(out4, "   │ Note: `if` opened at deploy.sh:2:1"));
 
-    // 5 & 6. Nested multi-line spans (2 tracks) + mixed inline label.
+    // 5 & 6. Nested multi-line spans (2 tracks, mid-line start_col > 0 top pointer) + mixed inline label.
     var nest_src: str = "outer {\n  inner {\n    bad();\n  }\n}\n";
     var c5: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "nest.fol", nest_src);
     var d5: libdiag::Diagnostic = libdiag::diag_error("nested scopes")
@@ -92,7 +92,32 @@ pro[] test_golden_multiline_and_gaps(): int = {
     cfg0.context_before = 0;
     cfg0.context_after = 0;
     var out5: str = libdiag::render_plain([bor]d5, [bor]c5, [bor]cfg0);
-    bad = bad + expect_true("golden 5 & 6: nested 2-track multi-line + mixed inline label", std::strn::contains(out5, " 1 │ ╭───▶ outer {") and std::strn::contains(out5, " 2 │ │ ╭─▶   inner {") and std::strn::contains(out5, " 3 │ │ │       bad();") and std::strn::contains(out5, "   │ │ │       ──┬──") and std::strn::contains(out5, "   │ │ │         ╰── bad call") and std::strn::contains(out5, "   │ │ ╰─────▲ inner block") and std::strn::contains(out5, "   │ ╰─────▲ outer block"));
+    bad = bad + expect_true("golden 5 & 6: nested 2-track multi-line with start_col>0 pointer + inline label", std::strn::contains(out5, " 1 │ ╭───▶ outer {") and std::strn::contains(out5, "   │ │ ╭─────╮\n 2 │ │ │     inner {") and std::strn::contains(out5, " 3 │ │ │       bad();") and std::strn::contains(out5, "   │ │ │       ──┬──") and std::strn::contains(out5, "   │ │ │         ╰── bad call") and std::strn::contains(out5, "   │ │ ╰─────▲ inner block") and std::strn::contains(out5, "   │ ╰─────▲ outer block"));
+
+    // Interleaved multi-line spans (1..4 + 2..5) draw ┼ crossing glyph on active track.
+    var il_src: str = "line1\nline2\nline3\nline4\nline5\n";
+    var c_il: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "cross.fol", il_src);
+    var d_il: libdiag::Diagnostic = libdiag::diag_error("interleaved spans")
+    .with_primary(libdiag::span_new(0, 0, 23), "span A\nsecond line")
+    .with_secondary(libdiag::span_new(0, 6, 29), "span B");
+    var out_il: str = libdiag::render_plain([bor]d_il, [bor]c_il, [bor]cfg0);
+    bad = bad + expect_true("interleaved multi-line spans emit ┼ crossing and multi-line ending message", std::strn::contains(out_il, " 1 │   ╭─▶ line1") and std::strn::contains(out_il, " 2 │ ╭─┼─▶ line2") and std::strn::contains(out_il, "   │ │ ╰───────▲ span A\n   │ │           second line") and std::strn::contains(out_il, "   │ ╰─────────▲ span B"));
+
+    // Two multi-line spans starting on the exact same line (line 1) + ASCII crossing.
+    var d_same: libdiag::Diagnostic = libdiag::diag_error("same-line starts")
+    .with_primary(libdiag::span_new(0, 0, 17), "inner")
+    .with_secondary(libdiag::span_new(0, 0, 29), "outer");
+    var[mut] cfg_asc0: libdiag::RenderConfig = libdiag::render_config_ascii();
+    cfg_asc0.context_before = 0;
+    cfg_asc0.context_after = 0;
+    var out_same: str = libdiag::render_plain([bor]d_same, [bor]c_il, [bor]cfg_asc0);
+    bad = bad + expect_true("same-line multi-line starts render top pointer and inline start", std::strn::contains(out_same, "/-----\\") and std::strn::contains(out_same, "| /-> line1"));
+
+    // Half-open span ending at col 0 right after \n collapses cleanly without phantom line.
+    var d_ho: libdiag::Diagnostic = libdiag::diag_error("half-open line span")
+    .with_primary(libdiag::span_new(0, 0, 6), "line 1 only");
+    var out_ho: str = libdiag::render_plain([bor]d_ho, [bor]c_il, [bor]cfg0);
+    bad = bad + expect_true("half-open span ending after \\n collapses to line 1", std::strn::contains(out_ho, " 1 │ line1\n   │ ──┬──\n   │   ╰── line 1 only") and not std::strn::contains(out_ho, " 2 │ line2"));
 
     return bad;
 };
@@ -176,7 +201,7 @@ pro[] test_golden_multifile_fix_snapshot_and_charsets(): int = {
     .with_primary(libdiag::span_new(0, 0, 8), "renamed to `mtu` in v0.2")
     .with_fix(fix13);
     var out13: str = libdiag::render_plain([bor]d13, [bor]c13, [bor]cfg);
-    bad = bad + expect_true("golden 13: single-line Fix-It diff preview", std::strn::contains(out13, "Help: replace with `mtu` (machine-applicable):") and std::strn::contains(out13, " 1 │ - mtu_size = 1400") and std::strn::contains(out13, " 1 │ + mtu = 1400"));
+    bad = bad + expect_true("golden 13: single-line Fix-It diff preview with inline carets", std::strn::contains(out13, "Help: replace with `mtu` (machine-applicable):") and std::strn::contains(out13, " 1 │ - mtu_size = 1400\n   │   --------") and std::strn::contains(out13, " 1 │ + mtu = 1400\n   │   +++"));
 
     // 14. Snapshot CLI diagnostics (TransportFirst mode).
     var words: vec[str] = { "ulimit", "-aZ" };
@@ -243,6 +268,53 @@ pro[] test_golden_multifile_fix_snapshot_and_charsets(): int = {
     .with_fix(fix_105);
     var out_long: str = libdiag::render_plain([bor]d_long, [bor]c_long, [bor]cfg);
     bad = bad + expect_true("3-digit fix line 105 widens gutter_w to 3 across box", std::strn::contains(out_long, "    ╭─[ long.toml:2:1 ]") and std::strn::contains(out_long, "  2 │ label_here") and std::strn::contains(out_long, "105 │ - old_val = 1") and std::strn::contains(out_long, "105 │ + new_val = 1") and std::strn::contains(out_long, "────╯"));
+
+    // Adjacent spans, duplicate zero-width spans, multi-line label message, and config toggles.
+    var c_adj: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "adj.fol", "abcdef");
+    var d_adj: libdiag::Diagnostic = libdiag::diag_error("adjacent")
+    .with_primary(libdiag::span_new(0, 0, 3), "first\nline two")
+    .with_secondary(libdiag::span_new(0, 3, 6), "second");
+    var out_adj: str = libdiag::render_plain([bor]d_adj, [bor]c_adj, [bor]cfg);
+    bad = bad + expect_true("adjacent spans + multi-line label.message preserve stems", std::strn::contains(out_adj, "   │ ─┬──┬─") and std::strn::contains(out_adj, "   │  ╰── first\n   │      line two"));
+
+    var d_adj1: libdiag::Diagnostic = libdiag::diag_error("adjacent 1-char")
+    .with_primary(libdiag::span_new(0, 0, 1), "a")
+    .with_secondary(libdiag::span_new(0, 1, 2), "b");
+    var out_adj1: str = libdiag::render_plain([bor]d_adj1, [bor]c_adj, [bor]cfg);
+    bad = bad + expect_true("adjacent 1-char spans render cleanly without crossing", std::strn::contains(out_adj1, "   │ ┬┬\n   │ │╰── b\n   │ ╰── a"));
+
+    var d_zw2: libdiag::Diagnostic = libdiag::diag_error("dup zero-width")
+    .with_primary(libdiag::span_point(0, 5), "first zw")
+    .with_secondary(libdiag::span_point(0, 5), "second zw");
+    var out_zw2: str = libdiag::render_plain([bor]d_zw2, [bor]c_adj, [bor]cfg);
+    bad = bad + expect_true("duplicate zero-width spans stack cleanly across tiers", std::strn::contains(out_zw2, "first zw") and std::strn::contains(out_zw2, "second zw"));
+
+    // show_line_numbers = false, compact_headers = true, max_width = 0.
+    var[mut] cfg_tog: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg_tog.show_line_numbers = false;
+    cfg_tog.compact_headers = true;
+    cfg_tog.max_width = 0;
+    var out_tog: str = libdiag::render_plain([bor]d_wrap, [bor]c13, [bor]cfg_tog);
+    bad = bad + expect_true("show_line_numbers=false, compact_headers=true, max_width=0 honored", std::strn::contains(out_tog, "   │ mtu_size = 1400") and std::strn::contains(out_tog, "Note: alpha beta gamma delta epsilon zeta eta theta") and not std::strn::contains(out_tog, "   │\n"));
+
+    // Fix-It-only diagnostic (0 labels) and multi-file Fix-It emit `in <file>:` and NO empty box.
+    var d_fixonly: libdiag::Diagnostic = libdiag::diag_warning("apply rename").with_fix(fix13);
+    var out_fixonly: str = libdiag::render_plain([bor]d_fixonly, [bor]c13, [bor]cfg);
+    bad = bad + expect_true("Fix-It-only diagnostic emits `in file:` without empty ╭─[ box", not std::strn::contains(out_fixonly, "╭─[") and std::strn::contains(out_fixonly, "in vine.toml:") and std::strn::contains(out_fixonly, "- mtu_size = 1400"));
+
+    var mf_fix: libdiag::FixSuggestion = libdiag::fix_new(
+        "rename across files",
+        libdiag::Applicability::MachineApplicable,
+        {
+            libdiag::edit_new(libdiag::span_new(0, 7, 10), "bar"),
+            libdiag::edit_new(libdiag::span_new(1, 4, 7), "bar"),
+        }
+    );
+    var d_mffix: libdiag::Diagnostic = libdiag::diag_error("rename needed")
+    .with_primary(libdiag::span_new(0, 7, 10), "call site")
+    .with_fix(mf_fix);
+    var out_mffix: str = libdiag::render_plain([bor]d_mffix, [bor]cm, [bor]cfg);
+    bad = bad + expect_true("multi-file Fix-It emits `in a.fol:` and `in b.fol:` without empty b.fol box", not std::strn::contains(out_mffix, "├─[ b.fol") and std::strn::contains(out_mffix, "in a.fol:") and std::strn::contains(out_mffix, "in b.fol:"));
 
     return bad;
 };
