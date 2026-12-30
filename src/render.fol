@@ -1,5 +1,44 @@
 // Plain, transport, and styled ANSI renderers over the unified Layout IR.
 
+fun join_rendered_parts(parts[bor]: vec[str], sep: str): str = {
+    var n: int = .len(parts);
+    if (n == 0) {
+        return "";
+    };
+    var sep_b: vec[u8] = .str_bytes(sep);
+    var sep_len: int = .len(sep_b);
+    var[mut] total: int = 0;
+    var[mut] i: int = 0;
+    while (i < n) {
+        total = total + .len(parts[i]);
+        i = i + 1;
+    };
+    if (n > 1) {
+        total = total + (sep_len * (n - 1));
+    };
+    var[mut] out: vec[u8] = {};
+    out.reserve(total);
+    i = 0;
+    while (i < n) {
+        if (i > 0) {
+            var[mut] s: int = 0;
+            while (s < sep_len) {
+                out.push(sep_b[s]);
+                s = s + 1;
+            };
+        };
+        var pb: vec[u8] = .str_bytes(parts[i]);
+        var plen: int = .len(pb);
+        var[mut] k: int = 0;
+        while (k < plen) {
+            out.push(pb[k]);
+            k = k + 1;
+        };
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
 fun render_doc_plain(doc[bor]: LayoutDoc): str = {
     var nr: int = .len(doc.rows);
     var[mut] out: vec[u8] = {};
@@ -46,16 +85,14 @@ fun[exp] render_report_plain(
     if (renderer_style_tag([bor]cfg.style) == 2) {
         sep = "\n";
     };
-    var[mut] out: str = "";
+    var[mut] parts: vec[str] = {};
+    parts.reserve(n);
     var[mut] i: int = 0;
     while (i < n) {
-        if (i > 0) {
-            out = out + sep;
-        };
-        out = out + render_plain([bor]rep.diagnostics[i], cache, cfg);
+        parts.push(render_plain([bor]rep.diagnostics[i], cache, cfg));
         i = i + 1;
     };
-    return out;
+    return join_rendered_parts([bor]parts, sep);
 };
 
 fun[exp] render_transport(diag[bor]: Diagnostic, cache[bor]: SourceCache): str = {
@@ -67,16 +104,14 @@ fun[exp] render_report_transport(rep[bor]: Report, cache[bor]: SourceCache): str
     if (n == 0) {
         return "";
     };
-    var[mut] out: str = "";
+    var[mut] parts: vec[str] = {};
+    parts.reserve(n);
     var[mut] i: int = 0;
     while (i < n) {
-        if (i > 0) {
-            out = out + "\n";
-        };
-        out = out + render_transport([bor]rep.diagnostics[i], cache);
+        parts.push(render_transport([bor]rep.diagnostics[i], cache));
         i = i + 1;
     };
-    return out;
+    return join_rendered_parts([bor]parts, "\n");
 };
 
 fun severity_header_style(sev[bor]: Severity, theme[bor]: DiagTheme): libcolr::Style = {
@@ -175,21 +210,23 @@ pro[exp] render_styled(
     pol[bor]: libcolr::ColorPolicy
 ): str = {
     var main_doc: LayoutDoc = build_layout_single(diag, cache, cfg);
-    var[mut] out: str = render_doc_styled([bor]main_doc, [bor]diag.severity, [bor]cfg.theme, pol);
+    var first: str = render_doc_styled([bor]main_doc, [bor]diag.severity, [bor]cfg.theme, pol);
     if (.len(diag.related) == 0 or renderer_style_tag([bor]cfg.style) == 2) {
-        return out;
+        return first;
     };
+    var n_rel: int = .len(diag.related);
+    var[mut] parts: vec[str] = { first };
+    parts.reserve(n_rel + 1);
     var[mut] rel_cfg: RenderConfig = cfg;
     rel_cfg.style = RendererStyle::Rich;
-    var n_rel: int = .len(diag.related);
     var[mut] i: int = 0;
     while (i < n_rel) {
         var rdiag: Diagnostic = related_to_diagnostic([bor]diag.related[i]);
         var rdoc: LayoutDoc = build_layout_single([bor]rdiag, cache, [bor]rel_cfg);
-        out = out + "\n" + render_doc_styled([bor]rdoc, [bor]rdiag.severity, [bor]cfg.theme, pol);
+        parts.push(render_doc_styled([bor]rdoc, [bor]rdiag.severity, [bor]cfg.theme, pol));
         i = i + 1;
     };
-    return out;
+    return join_rendered_parts([bor]parts, "\n");
 };
 
 pro[exp] render_report_styled(
@@ -206,14 +243,12 @@ pro[exp] render_report_styled(
     if (renderer_style_tag([bor]cfg.style) == 2) {
         sep = "\n";
     };
-    var[mut] out: str = "";
+    var[mut] parts: vec[str] = {};
+    parts.reserve(n);
     var[mut] i: int = 0;
     while (i < n) {
-        if (i > 0) {
-            out = out + sep;
-        };
-        out = out + render_styled([bor]rep.diagnostics[i], cache, cfg, pol);
+        parts.push(render_styled([bor]rep.diagnostics[i], cache, cfg, pol));
         i = i + 1;
     };
-    return out;
+    return join_rendered_parts([bor]parts, sep);
 };

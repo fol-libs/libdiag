@@ -23,7 +23,7 @@ fun[exp] resolve_diag_draw(mode: DiagMode, diag_style_env: str, stderr_is_tty: b
     };
 };
 
-// Evaluate color policy with strict NO_COLOR precedence over CLICOLOR_FORCE and FORCE_COLOR.
+// Evaluate color policy with OVERRIDE_FORCE_OFF and non-empty NO_COLOR beating CLICOLOR_FORCE/FORCE_COLOR.
 pro[exp] resolve_diag_policy_from_env(
     no_color: str,
     clicolor: str,
@@ -36,7 +36,7 @@ pro[exp] resolve_diag_policy_from_env(
     stderr_is_tty: bol,
     override_mode: int
 ): libcolr::ColorPolicy = {
-    if (.len(no_color) > 0) {
+    if (override_mode == libcolr::OVERRIDE_FORCE_OFF or .len(no_color) > 0) {
         return libcolr::policy_plain();
     };
     return libcolr::detect_policy_from_env(
@@ -195,11 +195,12 @@ pro[exp] emit_report_stderr(
     cfg[bor]: RenderConfig,
     mode: DiagMode
 ): bol = {
+    if (.len(rep.diagnostics) == 0) {
+        return false;
+    };
     var env: DiagEnv = detect_diag_env(mode);
     var out: str = format_report_for_env(rep, cache, cfg, [bor]env);
-    if (.len(out) > 0) {
-        var _w: str = std::io::write_err(out);
-    };
+    var _w: str = std::io::write_err(out);
     return true;
 };
 

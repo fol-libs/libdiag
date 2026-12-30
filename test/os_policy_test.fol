@@ -3,10 +3,22 @@
 pro[] test_env_and_tty_policy_matrix(): int = {
     var[mut] bad: int = 0;
 
-    // DiagMode and DIAG_STYLE resolution.
+    // DiagMode and DIAG_STYLE resolution (including padded uppercase " ALWAYS ").
     bad = bad + expect_true("DiagMode::Always draws rich even when not TTY", libdiag::resolve_diag_draw(libdiag::DiagMode::Always, "never", false));
     bad = bad + expect_true("DiagMode::Never disables rich even on TTY", not libdiag::resolve_diag_draw(libdiag::DiagMode::Never, "always", true));
-    bad = bad + expect_true("DiagMode::Auto honors DIAG_STYLE=always/never then falls back to stderr TTY", libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "always", false) and not libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "never", true) and libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "", true) and not libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "", false));
+    bad = bad + expect_true("DiagMode::Auto honors DIAG_STYLE=always/never (case/whitespace insensitive) then stderr TTY", libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "always", false) and libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, " ALWAYS ", false) and not libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "never", true) and libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "", true) and not libdiag::resolve_diag_draw(libdiag::DiagMode::Auto, "", false));
+
+    // NO_COLOR="" does NOT disable color; CLICOLOR_FORCE="0", FORCE_COLOR="0", TERM="dumb", OVERRIDE_FORCE_OFF.
+    var p_empty_nc: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
+        "", "", "0", "0", "xterm-256color", "truecolor", "", "", true, libcolr::OVERRIDE_AUTO
+    );
+    var p_dumb: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
+        "", "", "", "", "dumb", "truecolor", "", "", true, libcolr::OVERRIDE_AUTO
+    );
+    var p_force_off: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
+        "", "", "1", "1", "xterm-256color", "truecolor", "", "", true, libcolr::OVERRIDE_FORCE_OFF
+    );
+    bad = bad + expect_true("empty NO_COLOR and zero CLICOLOR_FORCE/FORCE_COLOR keep TTY color; TERM=dumb and OVERRIDE_FORCE_OFF disable", p_empty_nc.enabled and not p_dumb.enabled and not p_force_off.enabled);
 
     // NO_COLOR always beats CLICOLOR_FORCE and FORCE_COLOR.
     var p_no_color: libcolr::ColorPolicy = libdiag::resolve_diag_policy_from_env(
@@ -51,6 +63,9 @@ pro[] test_env_and_tty_policy_matrix(): int = {
     var rep_pipe: str = libdiag::format_report_for_env([bor]rep, [bor]cache, [bor]cfg, [bor]env_pipe_forced);
     var rep_tty: str = libdiag::format_report_for_env([bor]rep, [bor]cache, [bor]cfg, [bor]env_tty_nocolor);
     bad = bad + expect_true("format_report_for_env matches pipe transport and TTY rich faces", rep_pipe == out_pipe_forced and rep_tty == out_tty_nocolor);
+
+    var empty_rep: libdiag::Report = libdiag::report_new();
+    bad = bad + expect_true("emit_report_stderr returns false for empty report", not libdiag::emit_report_stderr([bor]empty_rep, [bor]cache, [bor]cfg, libdiag::DiagMode::Never));
 
     return bad;
 };

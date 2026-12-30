@@ -6,13 +6,13 @@ A pure-FOL (`fol 0.8.x`, `fol_model = "memo"`, `kind = "lib"`) multi-file source
 
 ## Features
 
-- **Multi-file rich rendering:** Single-line, multi-label, overlapping same-line (stacked non-crossing tiers), multi-line & nested multi-line gutter tracks (`╭─▶`, `│`, `╰──▲`), zero-width/EOF carets (`▲`/`^`), context windows with gap collapsing (`·`), and `Unicode` / `Ascii` / `Compact` charsets.
-- **Unicode-exact column alignment:** Tabs, CJK wide glyphs, combining marks, ZWJ emoji, and neutralized C0/DEL/C1 control characters share a single `libunic` grapheme walker with 0-cell drift.
-- **Truecolor theme immunity & ANSI invariant:** Five built-in themes (`default`, `ariadne`, `vivid`, `nord`, `monochrome`) built on `libcolr::ColorPolicy`, structurally guaranteeing `libcolr::strip_ansi(styled) == plain`.
+- **Multi-file rich rendering:** Single-line, multi-label, overlapping same-line (stacked non-crossing tiers), multi-line & interleaved multi-line gutter tracks (`╭─▶`, `╭─╮`, `┼` crossings, `│`, `╰──▲`), zero-width/EOF carets (`▲`/`^`), context windows with trimmed gap-skip rows (`·`), word-wrapped notes/helps (`max_width`), and `Unicode` / `Ascii` / `Compact` charsets.
+- **Unicode-exact & escape-safe rendering:** Tabs, CJK wide glyphs, combining marks, ZWJ emoji, and neutralized C0/DEL/C1 control characters across source text, metadata fields, and OSC 8 URLs share a single `libunic` walker with 0-cell drift.
+- **Truecolor theme immunity & ANSI invariant:** Five built-in themes (`default`, `ariadne`, `vivid`, `nord`, `monochrome`) with severity-matched `[CODE]` and primary underlines built on `libcolr::ColorPolicy`, structurally guaranteeing `libcolr::strip_ansi(styled) == plain`.
 - **Transport vs. Drawn Face (`oslo` discipline):** Pipes receive exact single-line POSIX/GCC transport lines (`file:line:col: error[E001]: msg`); interactive TTYs receive rich boxes with `NO_COLOR` strictly overriding `CLICOLOR_FORCE` and `FORCE_COLOR`.
 - **Argv `Snapshot` diagnostics:** Point directly at offending CLI words, sub-word slices (`cols a,b,nmae`), or short flag characters inside clusters (`ulimit -aZ`).
-- **Actionable Fix-Its:** Structured `FixSuggestion` / `TextEdit` records with compiler applicability levels, inline `- old` / `+ new` diff previews, and safe `apply_fixes` rejecting overlaps, OOB offsets, and mid-UTF-8 cuts.
-- **Zero-dependency machine exports:** Self-contained RFC 8259 serializer for native JSON, **SARIF 2.1.0**, and **LSP 3.17** (with UTF-16 columns).
+- **Actionable Fix-Its:** Structured `FixSuggestion` / `TextEdit` records with compiler applicability levels, inline `- old` / `+ new` diff previews with column carets (`---`/`+++`) and multi-file `in <file>:` headers, plus safe `apply_fixes` / `apply_fixes_for_file` rejecting mismatches, overlaps, OOB offsets, and mid-UTF-8 cuts.
+- **Zero-dependency machine exports:** Self-contained UTF-8-safe RFC 8259 serializer for native JSON, **SARIF 2.1.0** (with rule `helpUri` backfill and `properties`), and **LSP 3.17** (UTF-16 columns & distinct multi-file URIs).
 - **Verified core invariants:** Eight `thm[exp]` formal proofs checked by `fol code check` with zero `admit;`.
 
 ## Dependency (`build.fol`)
