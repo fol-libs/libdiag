@@ -1,0 +1,356 @@
+// Box-drawing glyph sets, truecolor DiagTheme presets, and RenderConfig presets.
+
+typ[exp] Glyphs: rec = {
+    hbar: str,
+    vbar: str,
+    xbar: str,
+    vbar_break: str,
+    vbar_gap: str,
+    uarrow: str,
+    rarrow: str,
+    ltop: str,
+    mtop: str,
+    rtop: str,
+    lbot: str,
+    rbot: str,
+    mbot: str,
+    lbox: str,
+    rbox: str,
+    lcross: str,
+    rcross: str,
+    underbar: str,
+    underline_pri: str,
+    underline_sec: str,
+    multi_under: str,
+};
+
+typ[exp] DiagTheme: rec = {
+    error_header: libcolr::Style,
+    warning_header: libcolr::Style,
+    note_header: libcolr::Style,
+    help_header: libcolr::Style,
+    advice_header: libcolr::Style,
+    custom_header: libcolr::Style,
+    code: libcolr::Style,
+    message: libcolr::Style,
+    location: libcolr::Style,
+    gutter: libcolr::Style,
+    gutter_skip: libcolr::Style,
+    source_text: libcolr::Style,
+    primary_label: libcolr::Style,
+    secondary_label: libcolr::Style,
+    accent_cycle: vec[libcolr::Color],
+    note_label: libcolr::Style,
+    help_label: libcolr::Style,
+    diff_removed: libcolr::Style,
+    diff_added: libcolr::Style,
+    doc_link: libcolr::Style,
+};
+
+typ[exp] RenderConfig: rec = {
+    style: RendererStyle,
+    charset: CharSet,
+    theme: DiagTheme,
+    tab_width: int,
+    context_before: int,
+    context_after: int,
+    gap_collapse_lines: int,
+    max_width: int,
+    compact_headers: bol,
+    show_line_numbers: bol,
+    show_fix_diffs: bol,
+    hyperlinks: bol,
+    width_config: libunic::width::WidthConfig,
+};
+
+// Box-drawing glyph tables for Unicode, Ascii, and Compact charsets.
+fun[exp] glyphs_for(cs: CharSet): Glyphs = {
+    when (cs) {
+        is(CharSet::Unicode) {
+            return {
+                hbar = "─",
+                vbar = "│",
+                xbar = "┼",
+                vbar_break = "·",
+                vbar_gap = "⋮",
+                uarrow = "▲",
+                rarrow = "▶",
+                ltop = "╭",
+                mtop = "┬",
+                rtop = "╮",
+                lbot = "╰",
+                rbot = "╯",
+                mbot = "┴",
+                lbox = "[",
+                rbox = "]",
+                lcross = "├",
+                rcross = "┤",
+                underbar = "┬",
+                underline_pri = "─",
+                underline_sec = "─",
+                multi_under = "─",
+            };
+        }
+        is(CharSet::Ascii) {
+            return {
+                hbar = "-",
+                vbar = "|",
+                xbar = "+",
+                vbar_break = ":",
+                vbar_gap = ":",
+                uarrow = "^",
+                rarrow = ">",
+                ltop = "/",
+                mtop = "+",
+                rtop = "\\",
+                lbot = "`",
+                rbot = "'",
+                mbot = "^",
+                lbox = "[",
+                rbox = "]",
+                lcross = "|",
+                rcross = "|",
+                underbar = "^",
+                underline_pri = "^",
+                underline_sec = "-",
+                multi_under = "~",
+            };
+        }
+        is(CharSet::Compact) {
+            return {
+                hbar = "-",
+                vbar = "|",
+                xbar = "+",
+                vbar_break = ".",
+                vbar_gap = ":",
+                uarrow = "^",
+                rarrow = ">",
+                ltop = "+",
+                mtop = "^",
+                rtop = "+",
+                lbot = "+",
+                rbot = "+",
+                mbot = "^",
+                lbox = "[",
+                rbox = "]",
+                lcross = "|",
+                rcross = "|",
+                underbar = "^",
+                underline_pri = "^",
+                underline_sec = "-",
+                multi_under = "-",
+            };
+        }
+    };
+};
+
+// Default truecolor sRGB theme immune to terminal palette overrides.
+fun[exp] diag_theme_default(): DiagTheme = {
+    var base: libcolr::Style = libcolr::style_default();
+    var cycle: vec[libcolr::Color] = {
+        libcolr::color_rgb(215, 95, 95),
+        libcolr::color_rgb(115, 175, 235),
+        libcolr::color_rgb(235, 195, 90),
+        libcolr::color_rgb(135, 215, 175),
+        libcolr::color_rgb(205, 140, 235),
+        libcolr::color_rgb(235, 150, 100),
+    };
+    return {
+        error_header = base.truecolor(215, 95, 95).bold(),
+        warning_header = base.truecolor(235, 195, 90).bold(),
+        note_header = base.truecolor(115, 175, 235).bold(),
+        help_header = base.truecolor(135, 215, 175).bold(),
+        advice_header = base.truecolor(180, 150, 235).bold(),
+        custom_header = base.truecolor(205, 140, 235).bold(),
+        code = base.truecolor(215, 95, 95).bold(),
+        message = base.bold(),
+        location = base.truecolor(148, 148, 148),
+        gutter = base.truecolor(148, 148, 148),
+        gutter_skip = base.truecolor(88, 88, 88),
+        source_text = base.truecolor(178, 178, 178),
+        primary_label = base.truecolor(215, 95, 95).bold(),
+        secondary_label = base.truecolor(115, 175, 235).bold(),
+        accent_cycle = [mov]cycle,
+        note_label = base.truecolor(135, 215, 175).bold(),
+        help_label = base.truecolor(135, 215, 175).bold(),
+        diff_removed = base.truecolor(215, 95, 95),
+        diff_added = base.truecolor(135, 215, 135),
+        doc_link = base.truecolor(115, 175, 235).underline(),
+    };
+};
+
+// Classic Ariadne-inspired truecolor theme.
+fun[exp] diag_theme_ariadne(): DiagTheme = {
+    var base: libcolr::Style = libcolr::style_default();
+    var cycle: vec[libcolr::Color] = {
+        libcolr::color_rgb(235, 85, 85),
+        libcolr::color_rgb(80, 200, 230),
+        libcolr::color_rgb(245, 195, 65),
+        libcolr::color_rgb(95, 215, 145),
+        libcolr::color_rgb(195, 125, 245),
+        libcolr::color_rgb(245, 140, 85),
+    };
+    return {
+        error_header = base.truecolor(235, 85, 85).bold(),
+        warning_header = base.truecolor(245, 195, 65).bold(),
+        note_header = base.truecolor(80, 200, 230).bold(),
+        help_header = base.truecolor(95, 215, 145).bold(),
+        advice_header = base.truecolor(195, 125, 245).bold(),
+        custom_header = base.truecolor(245, 140, 85).bold(),
+        code = base.truecolor(235, 85, 85).bold(),
+        message = base.bold(),
+        location = base.truecolor(140, 148, 160),
+        gutter = base.truecolor(130, 138, 150),
+        gutter_skip = base.truecolor(90, 96, 108),
+        source_text = base.truecolor(200, 206, 214),
+        primary_label = base.truecolor(235, 85, 85).bold(),
+        secondary_label = base.truecolor(80, 200, 230).bold(),
+        accent_cycle = [mov]cycle,
+        note_label = base.truecolor(80, 200, 230).bold(),
+        help_label = base.truecolor(95, 215, 145).bold(),
+        diff_removed = base.truecolor(235, 85, 85),
+        diff_added = base.truecolor(95, 215, 145),
+        doc_link = base.truecolor(80, 200, 230).underline(),
+    };
+};
+
+// High-contrast neon truecolor theme.
+fun[exp] diag_theme_vivid(): DiagTheme = {
+    var base: libcolr::Style = libcolr::style_default();
+    var cycle: vec[libcolr::Color] = {
+        libcolr::color_rgb(255, 85, 85),
+        libcolr::color_rgb(139, 233, 253),
+        libcolr::color_rgb(241, 250, 140),
+        libcolr::color_rgb(80, 250, 123),
+        libcolr::color_rgb(189, 147, 249),
+        libcolr::color_rgb(255, 121, 198),
+    };
+    return {
+        error_header = base.truecolor(255, 85, 85).bold(),
+        warning_header = base.truecolor(241, 250, 140).bold(),
+        note_header = base.truecolor(139, 233, 253).bold(),
+        help_header = base.truecolor(80, 250, 123).bold(),
+        advice_header = base.truecolor(189, 147, 249).bold(),
+        custom_header = base.truecolor(255, 121, 198).bold(),
+        code = base.truecolor(255, 85, 85).bold(),
+        message = base.truecolor(248, 248, 242).bold(),
+        location = base.truecolor(98, 114, 164),
+        gutter = base.truecolor(98, 114, 164),
+        gutter_skip = base.truecolor(68, 71, 90),
+        source_text = base.truecolor(248, 248, 242),
+        primary_label = base.truecolor(255, 85, 85).bold(),
+        secondary_label = base.truecolor(139, 233, 253).bold(),
+        accent_cycle = [mov]cycle,
+        note_label = base.truecolor(139, 233, 253).bold(),
+        help_label = base.truecolor(80, 250, 123).bold(),
+        diff_removed = base.truecolor(255, 85, 85),
+        diff_added = base.truecolor(80, 250, 123),
+        doc_link = base.truecolor(139, 233, 253).underline(),
+    };
+};
+
+// Polar Nord truecolor theme.
+fun[exp] diag_theme_nord(): DiagTheme = {
+    var base: libcolr::Style = libcolr::style_default();
+    var cycle: vec[libcolr::Color] = {
+        libcolr::color_rgb(191, 97, 106),
+        libcolr::color_rgb(136, 192, 208),
+        libcolr::color_rgb(235, 203, 139),
+        libcolr::color_rgb(163, 190, 140),
+        libcolr::color_rgb(180, 142, 173),
+        libcolr::color_rgb(208, 135, 112),
+    };
+    return {
+        error_header = base.truecolor(191, 97, 106).bold(),
+        warning_header = base.truecolor(235, 203, 139).bold(),
+        note_header = base.truecolor(136, 192, 208).bold(),
+        help_header = base.truecolor(163, 190, 140).bold(),
+        advice_header = base.truecolor(180, 142, 173).bold(),
+        custom_header = base.truecolor(208, 135, 112).bold(),
+        code = base.truecolor(191, 97, 106).bold(),
+        message = base.truecolor(236, 239, 244).bold(),
+        location = base.truecolor(129, 161, 193),
+        gutter = base.truecolor(76, 86, 106),
+        gutter_skip = base.truecolor(67, 76, 94),
+        source_text = base.truecolor(216, 222, 233),
+        primary_label = base.truecolor(191, 97, 106).bold(),
+        secondary_label = base.truecolor(136, 192, 208).bold(),
+        accent_cycle = [mov]cycle,
+        note_label = base.truecolor(136, 192, 208).bold(),
+        help_label = base.truecolor(163, 190, 140).bold(),
+        diff_removed = base.truecolor(191, 97, 106),
+        diff_added = base.truecolor(163, 190, 140),
+        doc_link = base.truecolor(136, 192, 208).underline(),
+    };
+};
+
+// Pure typographic theme emitting only bold, dim, italic, and underline attributes.
+fun[exp] diag_theme_monochrome(): DiagTheme = {
+    var base: libcolr::Style = libcolr::style_default();
+    return {
+        error_header = base.bold(),
+        warning_header = base.bold(),
+        note_header = base.bold(),
+        help_header = base.bold(),
+        advice_header = base.italic(),
+        custom_header = base.bold(),
+        code = base.bold(),
+        message = base.bold(),
+        location = base.dimmed(),
+        gutter = base.dimmed(),
+        gutter_skip = base.dimmed(),
+        source_text = base,
+        primary_label = base.bold(),
+        secondary_label = base.italic(),
+        accent_cycle = {},
+        note_label = base.bold(),
+        help_label = base.bold(),
+        diff_removed = base.dimmed(),
+        diff_added = base.bold(),
+        doc_link = base.underline(),
+    };
+};
+
+// RenderConfig presets.
+fun[exp] render_config_default(): RenderConfig = {
+    return {
+        style = RendererStyle::Rich,
+        charset = CharSet::Unicode,
+        theme = diag_theme_default(),
+        tab_width = DEFAULT_TAB_WIDTH,
+        context_before = 1,
+        context_after = 1,
+        gap_collapse_lines = 3,
+        max_width = 100,
+        compact_headers = false,
+        show_line_numbers = true,
+        show_fix_diffs = true,
+        hyperlinks = true,
+        width_config = libunic::width::default_config(),
+    };
+};
+
+fun[exp] render_config_ascii(): RenderConfig = {
+    var[mut] cfg: RenderConfig = render_config_default();
+    cfg.charset = CharSet::Ascii;
+    return cfg;
+};
+
+fun[exp] render_config_compact(): RenderConfig = {
+    var[mut] cfg: RenderConfig = render_config_default();
+    cfg.style = RendererStyle::Compact;
+    cfg.charset = CharSet::Compact;
+    cfg.compact_headers = true;
+    cfg.context_before = 0;
+    cfg.context_after = 0;
+    return cfg;
+};
+
+fun[exp] render_config_transport_first(): RenderConfig = {
+    var[mut] cfg: RenderConfig = render_config_default();
+    cfg.style = RendererStyle::TransportFirst;
+    cfg.compact_headers = true;
+    cfg.context_before = 0;
+    cfg.context_after = 0;
+    return cfg;
+};

@@ -1,0 +1,86 @@
+// Panic-free adversarial torture tests for spans, UTF-8 boundaries, control injection, and high overlap.
+
+fun str_has_esc_byte(s: str): bol = {
+    var raw: vec[u8] = .str_bytes(s);
+    var n: int = .len(raw);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = .widen(raw[i]);
+        if (b == 27) {
+            return true;
+        };
+        i = i + 1;
+    };
+    return false;
+};
+
+pro[] test_adversarial_inputs(): int = {
+    var[mut] bad: int = 0;
+    var cfg: libdiag::RenderConfig = libdiag::render_config_default();
+    var pol: libcolr::ColorPolicy = libcolr::policy_truecolor();
+
+    // Empty file with negative, reversed, and huge OOB spans.
+    var c_empty: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "empty.fol", "");
+    var d_empty: libdiag::Diagnostic = libdiag::diag_error("empty file chaos")
+    .with_primary(libdiag::span_new(0, 0 - 10, 0 - 1), "neg")
+    .with_secondary(libdiag::span_new(0, 999999, 1000005), "huge")
+    .with_secondary(libdiag::span_new(0, 20, 5), "rev");
+    var out_empty: str = libdiag::render_plain([bor]d_empty, [bor]c_empty, [bor]cfg);
+    var sty_empty: str = libdiag::render_styled([bor]d_empty, [bor]c_empty, [bor]cfg, [bor]pol);
+    bad = bad + expect_true("adversarial empty file + OOB/neg/rev renders without panic", .len(out_empty) > 0 and libcolr::strip_ansi(sty_empty) == out_empty);
+
+    // Unknown file_id and 0-label diagnostic.
+    var d_unk: libdiag::Diagnostic = libdiag::diag_error("unknown file")
+    .with_primary(libdiag::span_new(42, 0, 5), "ghost")
+    .with_note("fallback note");
+    var out_unk: str = libdiag::render_plain([bor]d_unk, [bor]c_empty, [bor]cfg);
+    bad = bad + expect_true("unknown file_id renders headline and note without box", std::strn::contains(out_unk, "error: unknown file") and std::strn::contains(out_unk, "Note: fallback note") and not std::strn::contains(out_unk, "╭─["));
+
+    var d_zero: libdiag::Diagnostic = libdiag::diag_warning("").with_help("");
+    var out_zero: str = libdiag::render_plain([bor]d_zero, [bor]c_empty, [bor]cfg);
+    bad = bad + expect_true("0-label diagnostic with empty messages renders safely", std::strn::contains(out_zero, "warning: "));
+
+    // Mid-UTF-8 byte offsets at every byte of "aé中🚀".
+    var uni: str = "aé中🚀";
+    var c_uni: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "u.fol", uni);
+    var n_uni: int = .len(uni);
+    var[mut] u_ok: bol = true;
+    var[mut] b_i: int = 0;
+    while (b_i <= n_uni) {
+        var du: libdiag::Diagnostic = libdiag::diag_error("mid utf8")
+        .with_primary(libdiag::span_new(0, b_i, b_i + 1), "byte");
+        var pu: str = libdiag::render_plain([bor]du, [bor]c_uni, [bor]cfg);
+        var su: str = libdiag::render_styled([bor]du, [bor]c_uni, [bor]cfg, [bor]pol);
+        if (.len(pu) == 0 or libcolr::strip_ansi(su) != pu) {
+            u_ok = false;
+        };
+        b_i = b_i + 1;
+    };
+    bad = bad + expect_true("mid-UTF-8 byte offsets at every byte never panic or corrupt UTF-8", u_ok);
+
+    // Raw ANSI escape injection inside source text neutralized (ZERO ESC bytes in plain output).
+    var inj: str = "safe \e[31mPWN\e[0m end";
+    var c_inj: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "pwn.fol", inj);
+    var d_inj: libdiag::Diagnostic = libdiag::diag_error("injected escapes")
+    .with_primary(libdiag::span_new(0, 0, .len(inj)), "sanitized");
+    var out_inj: str = libdiag::render_plain([bor]d_inj, [bor]c_inj, [bor]cfg);
+    bad = bad + expect_true("raw ANSI escapes in source contain ZERO ESC bytes in plain output", not str_has_esc_byte(out_inj));
+
+    // 32 overlapping labels on 1 line.
+    var c_ov: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "stress.fol", "0123456789abcdefghijklmnopqrstuvwxyz");
+    var[mut] d_ov: libdiag::Diagnostic = libdiag::diag_error("32 overlapping labels");
+    var[mut] k: int = 0;
+    while (k < 32) {
+        d_ov = d_ov.with_secondary(libdiag::span_new(0, k % 8, 20 + (k % 12)), "lbl " + std::fmt::int_to_str(k));
+        k = k + 1;
+    };
+    var out_ov: str = libdiag::render_plain([bor]d_ov, [bor]c_ov, [bor]cfg);
+    var sty_ov: str = libdiag::render_styled([bor]d_ov, [bor]c_ov, [bor]cfg, [bor]pol);
+    bad = bad + expect_true("32 overlapping labels render cleanly and uphold strip_ansi invariant", std::strn::contains(out_ov, "lbl 31") and libcolr::strip_ansi(sty_ov) == out_ov);
+
+    return bad;
+};
+
+pro[] run_adversarial_tests(): int = {
+    return test_adversarial_inputs();
+};

@@ -1,0 +1,179 @@
+// Theme verification: truecolor emission, zero ANSI-16/256 leaks, OSC 8 hyperlinks, and strip_ansi invariant.
+
+fun parse_sgr_uint(tok: str): int = {
+    var raw: vec[u8] = .str_bytes(tok);
+    var n: int = .len(raw);
+    if (n == 0) {
+        return 0 - 1;
+    };
+    var[mut] acc: int = 0;
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = .widen(raw[i]);
+        if (b < 48 or b > 57) {
+            return 0 - 1;
+        };
+        acc = (acc * 10) + (b - 48);
+        i = i + 1;
+    };
+    return acc;
+};
+
+fun is_ansi16_sgr_code(code: int): bol = {
+    return (code >= 30 and code <= 37)
+    or (code >= 40 and code <= 47)
+    or (code >= 90 and code <= 97)
+    or (code >= 100 and code <= 107);
+};
+
+// Parse every CSI `\e[...m` SGR sequence and reject any ANSI-16 or xterm-256 color code.
+fun has_no_ansi16_or_256(styled: str): bol = {
+    var raw: vec[u8] = .str_bytes(styled);
+    var n: int = .len(raw);
+    var[mut] i: int = 0;
+    while (i + 2 < n) {
+        var b0: int = .widen(raw[i]);
+        var b1: int = .widen(raw[i + 1]);
+        if (b0 == 27 and b1 == 91) {
+            var[mut] j: int = i + 2;
+            while (j < n) {
+                var bj: int = .widen(raw[j]);
+                if (bj >= 64 and bj <= 126) {
+                    break;
+                };
+                j = j + 1;
+            };
+            var[mut] is_sgr: bol = false;
+            if (j < n) {
+                var term_b: int = .widen(raw[j]);
+                is_sgr = term_b == 109;
+            };
+            if (is_sgr) {
+                var body: str = libunic::utf8::slice_str([bor]raw, i + 2, j);
+                var parts: vec[str] = std::strn::split(body, ";");
+                var np: int = .len(parts);
+                var[mut] p: int = 0;
+                while (p < np) {
+                    var tok: str = parts[p];
+                    if (std::strn::starts_with(tok, "38:5:") or std::strn::starts_with(tok, "48:5:")) {
+                        return false;
+                    };
+                    if (std::strn::starts_with(tok, "38:2:") or std::strn::starts_with(tok, "48:2:") or std::strn::starts_with(tok, "58:2:")) {
+                        p = p + 1;
+                    } else {
+                        var code: int = parse_sgr_uint(tok);
+                        if (code == 38 or code == 48 or code == 58) {
+                            if (p + 1 < np) {
+                                var mode: int = parse_sgr_uint(parts[p + 1]);
+                                if (mode == 5) {
+                                    return false;
+                                };
+                                if (mode == 2) {
+                                    p = p + 5;
+                                } else {
+                                    p = p + 1;
+                                };
+                            } else {
+                                p = p + 1;
+                            };
+                        } else if (is_ansi16_sgr_code(code)) {
+                            return false;
+                        } else {
+                            p = p + 1;
+                        };
+                    };
+                };
+            };
+            i = j + 1;
+        } else {
+            i = i + 1;
+        };
+    };
+    return true;
+};
+
+fun policy_truecolor_legacy(): libcolr::ColorPolicy = {
+    var[mut] pol: libcolr::ColorPolicy = libcolr::policy_truecolor();
+    pol.sgr_mode = libcolr::SGR_LEGACY;
+    return pol;
+};
+
+pro[] test_all_five_themes_and_invariant(): int = {
+    var[mut] bad: int = 0;
+
+    var src: str = "fun add(a: int, b: str): int = {\n    return a + b;\n}\n";
+    var cache: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "calc.fol", src);
+    var fix: libdiag::FixSuggestion = libdiag::fix_single("cast b", libdiag::Applicability::MachineApplicable, libdiag::span_new(0, 48, 49), "to_int(b)");
+    var rel: libdiag::RelatedDiag = libdiag::related_new(libdiag::Severity::Note, "see declaration")
+    .with_label(libdiag::label_primary(libdiag::span_new(0, 16, 22), "declared as str"));
+    var diag: libdiag::Diagnostic = libdiag::diag_error("type mismatch")
+    .with_code("E0308")
+    .with_doc_url("https://fol.dev/errors/E0308")
+    .with_primary(libdiag::span_new(0, 48, 49), "expected int")
+    .with_secondary(libdiag::span_new(0, 44, 49), "binary expression")
+    .with_note("operands must share type")
+    .with_help("convert string operand")
+    .with_fix(fix)
+    .with_related(rel);
+
+    var pol_colon: libcolr::ColorPolicy = libcolr::policy_truecolor();
+    var pol_legacy: libcolr::ColorPolicy = policy_truecolor_legacy();
+    var pol_plain: libcolr::ColorPolicy = libcolr::policy_plain();
+
+    var themes: vec[libdiag::DiagTheme] = {
+        libdiag::diag_theme_default(),
+        libdiag::diag_theme_ariadne(),
+        libdiag::diag_theme_vivid(),
+        libdiag::diag_theme_nord(),
+        libdiag::diag_theme_monochrome(),
+    };
+    var names: vec[str] = { "default", "ariadne", "vivid", "nord", "monochrome" };
+
+    var[mut] i: int = 0;
+    while (i < 5) {
+        var[mut] cfg: libdiag::RenderConfig = libdiag::render_config_default();
+        cfg.theme = themes[i];
+        var plain: str = libdiag::render_plain([bor]diag, [bor]cache, [bor]cfg);
+        var styled_colon: str = libdiag::render_styled([bor]diag, [bor]cache, [bor]cfg, [bor]pol_colon);
+        var styled_legacy: str = libdiag::render_styled([bor]diag, [bor]cache, [bor]cfg, [bor]pol_legacy);
+        var styled_plain: str = libdiag::render_styled([bor]diag, [bor]cache, [bor]cfg, [bor]pol_plain);
+
+        bad = bad + expect_true("theme " + names[i] + ": strip_ansi(styled_colon) == plain", libcolr::strip_ansi(styled_colon) == plain);
+        bad = bad + expect_true("theme " + names[i] + ": strip_ansi(styled_legacy) == plain", libcolr::strip_ansi(styled_legacy) == plain);
+        bad = bad + expect_true("theme " + names[i] + ": policy_plain matches plain verbatim", styled_plain == plain);
+        bad = bad + expect_true("theme " + names[i] + ": zero ANSI-16/256 color leaks", has_no_ansi16_or_256(styled_colon) and has_no_ansi16_or_256(styled_legacy));
+        bad = bad + expect_true("theme " + names[i] + ": OSC 8 hyperlink emitted for doc_url", std::strn::contains(styled_colon, "\e]8;;https://fol.dev/errors/E0308\e\\"));
+
+        if (i < 4) {
+            bad = bad + expect_true("theme " + names[i] + ": emits truecolor SGR (38:2:: and 38;2;)", std::strn::contains(styled_colon, "38:2::") and std::strn::contains(styled_legacy, "38;2;"));
+        } else {
+            bad = bad + expect_true("theme monochrome: zero RGB SGR emitted, uses bold/dim/underline", not std::strn::contains(styled_colon, "38:2::") and not std::strn::contains(styled_legacy, "38;2;") and std::strn::contains(styled_colon, "\e[1m"));
+        };
+        i = i + 1;
+    };
+
+    // Verify SGR validator catches compound ANSI-16 and 256-color codes while allowing truecolor RGB values like 31.
+    bad = bad + expect_true("SGR parser catches compound ANSI-16 and 256-color codes", not has_no_ansi16_or_256("\e[1;31merr\e[0m") and not has_no_ansi16_or_256("\e[42mbg\e[0m") and not has_no_ansi16_or_256("\e[1;91mhi\e[0m") and not has_no_ansi16_or_256("\e[38;5;196m256\e[0m") and not has_no_ansi16_or_256("\e[48:5:42m256\e[0m") and has_no_ansi16_or_256("\e[1;38;2;31;95;42mok\e[0m"));
+
+    // Verify cfg.hyperlinks = false suppresses OSC 8 while keeping Docs URL visible.
+    var[mut] cfg_nolink: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg_nolink.hyperlinks = false;
+    var sty_nolink: str = libdiag::render_styled([bor]diag, [bor]cache, [bor]cfg_nolink, [bor]pol_colon);
+    var pln_nolink: str = libdiag::render_plain([bor]diag, [bor]cache, [bor]cfg_nolink);
+    bad = bad + expect_true("hyperlinks=false omits OSC 8 while preserving URL text", not std::strn::contains(sty_nolink, "\e]8;;") and std::strn::contains(pln_nolink, "Docs: https://fol.dev/errors/E0308") and libcolr::strip_ansi(sty_nolink) == pln_nolink);
+
+    // Report styled vs plain invariant.
+    var rep: libdiag::Report = libdiag::report_new()
+    .push_diag(diag)
+    .push_diag(libdiag::diag_warning("unused var").with_primary(libdiag::span_new(0, 8, 9), "unused"));
+    var cfg_def: libdiag::RenderConfig = libdiag::render_config_default();
+    var r_plain: str = libdiag::render_report_plain([bor]rep, [bor]cache, [bor]cfg_def);
+    var r_styled: str = libdiag::render_report_styled([bor]rep, [bor]cache, [bor]cfg_def, [bor]pol_colon);
+    bad = bad + expect_true("report strip_ansi(styled) == plain", libcolr::strip_ansi(r_styled) == r_plain);
+
+    return bad;
+};
+
+pro[] run_theme_and_ansi_tests(): int = {
+    return test_all_five_themes_and_invariant();
+};

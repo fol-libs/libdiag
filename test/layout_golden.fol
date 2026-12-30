@@ -1,0 +1,257 @@
+// Golden layout tests covering all 15 visual diagnostic shapes, charsets, and styles.
+
+pro[] test_golden_inline_and_overlapping(): int = {
+    var[mut] bad: int = 0;
+    var cfg: libdiag::RenderConfig = libdiag::render_config_default();
+
+    // 1. Single-line primary label with context and help.
+    var src1: str = "line1\nfun add(a: int, b: str): int = {\n    return a + b;\n}\n";
+    var c1: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "calc.fol", src1);
+    var d1: libdiag::Diagnostic = libdiag::diag_error("type mismatch")
+    .with_code("E0308")
+    .with_primary(libdiag::span_new(0, 54, 55), "expected `int`, found `str`")
+    .with_help("convert `b` with `std::strn::to_int(b, 0)`");
+    var out1: str = libdiag::render_plain([bor]d1, [bor]c1, [bor]cfg);
+    var want1: str = "error[E0308]: type mismatch\n"
+    + "   ╭─[ calc.fol:3:16 ]\n"
+    + " 2 │ fun add(a: int, b: str): int = {\n"
+    + " 3 │     return a + b;\n"
+    + "   │                ┬\n"
+    + "   │                ╰── expected `int`, found `str`\n"
+    + " 4 │ }\n"
+    + "   │\n"
+    + "   │ Help: convert `b` with `std::strn::to_int(b, 0)`\n"
+    + "───╯";
+    bad = bad + expect_true("golden 1: single-line primary label", out1 == want1);
+
+    // 2. Multiple non-overlapping labels on one line (right-to-left non-crossing stems).
+    var d2: libdiag::Diagnostic = libdiag::diag_error("mismatched types in binary expression")
+    .with_code("E0308")
+    .with_secondary(libdiag::span_new(0, 50, 51), "left operand has type `int`")
+    .with_primary(libdiag::span_new(0, 54, 55), "expected `int`, found `str`");
+    var[mut] cfg_nc: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg_nc.context_before = 1;
+    cfg_nc.context_after = 0;
+    var out2: str = libdiag::render_plain([bor]d2, [bor]c1, [bor]cfg_nc);
+    var want2: str = "error[E0308]: mismatched types in binary expression\n"
+    + "   ╭─[ calc.fol:3:16 ]\n"
+    + " 2 │ fun add(a: int, b: str): int = {\n"
+    + " 3 │     return a + b;\n"
+    + "   │            ┬   ┬\n"
+    + "   │            │   ╰── expected `int`, found `str`\n"
+    + "   │            ╰── left operand has type `int`\n"
+    + "───╯";
+    bad = bad + expect_true("golden 2: multi non-overlapping labels on one line", out2 == want2);
+
+    // 3. 2-way and 3-way overlapping same-line labels (stacked tiers, zero crossings).
+    var c3: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "ov.fol", "foo(bar(baz))");
+    var d3: libdiag::Diagnostic = libdiag::diag_error("overlapping spans")
+    .with_primary(libdiag::span_new(0, 0, 13), "outer call")
+    .with_secondary(libdiag::span_new(0, 4, 12), "middle call")
+    .with_secondary(libdiag::span_new(0, 8, 11), "inner arg");
+    var out3: str = libdiag::render_plain([bor]d3, [bor]c3, [bor]cfg);
+    var want3: str = "error: overlapping spans\n"
+    + "   ╭─[ ov.fol:1:1 ]\n"
+    + " 1 │ foo(bar(baz))\n"
+    + "   │ ──────┬──────\n"
+    + "   │       ╰── outer call\n"
+    + "   │     ───┬────\n"
+    + "   │        ╰── middle call\n"
+    + "   │         ─┬─\n"
+    + "   │          ╰── inner arg\n"
+    + "───╯";
+    bad = bad + expect_true("golden 3: 3-way overlapping same-line labels", out3 == want3);
+
+    return bad;
+};
+
+pro[] test_golden_multiline_and_gaps(): int = {
+    var[mut] bad: int = 0;
+    var[mut] cfg: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg.context_before = 1;
+    cfg.context_after = 0;
+
+    // 4 & 12. Single multi-line span + long gap collapsing.
+    var sh_src: str = "#!/bin/sh\nif [ -f \"$cfg\" ]; then\n    echo 1\n    echo 2\n    echo 3\n    echo 4\n    echo 5\n    echo 6\n    run_hook\ndone\n";
+    var c4: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "deploy.sh", sh_src);
+    var d4: libdiag::Diagnostic = libdiag::diag_error("unclosed `if` block")
+    .with_code("E0102")
+    .with_primary(libdiag::span_new(0, 10, 116), "unexpected token; expected `fi`")
+    .with_note("`if` opened at deploy.sh:2:1");
+    var out4: str = libdiag::render_plain([bor]d4, [bor]c4, [bor]cfg);
+    bad = bad + expect_true("golden 4 & 12: multi-line span draws ╭─▶, · skip, and ╰──▲", std::strn::contains(out4, " 2 │ ╭─▶ if [ -f \"$cfg\" ]; then") and std::strn::contains(out4, "   · │") and std::strn::contains(out4, "10 │ │   done") and std::strn::contains(out4, "   │ ╰──────▲ unexpected token; expected `fi`") and std::strn::contains(out4, "   │ Note: `if` opened at deploy.sh:2:1"));
+
+    // 5 & 6. Nested multi-line spans (2 tracks) + mixed inline label.
+    var nest_src: str = "outer {\n  inner {\n    bad();\n  }\n}\n";
+    var c5: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "nest.fol", nest_src);
+    var d5: libdiag::Diagnostic = libdiag::diag_error("nested scopes")
+    .with_secondary(libdiag::span_new(0, 0, 34), "outer block")
+    .with_secondary(libdiag::span_new(0, 10, 32), "inner block")
+    .with_primary(libdiag::span_new(0, 22, 27), "bad call");
+    var[mut] cfg0: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg0.context_before = 0;
+    cfg0.context_after = 0;
+    var out5: str = libdiag::render_plain([bor]d5, [bor]c5, [bor]cfg0);
+    bad = bad + expect_true("golden 5 & 6: nested 2-track multi-line + mixed inline label", std::strn::contains(out5, " 1 │ ╭───▶ outer {") and std::strn::contains(out5, " 2 │ │ ╭─▶   inner {") and std::strn::contains(out5, " 3 │ │ │       bad();") and std::strn::contains(out5, "   │ │ │       ──┬──") and std::strn::contains(out5, "   │ │ │         ╰── bad call") and std::strn::contains(out5, "   │ │ ╰─────▲ inner block") and std::strn::contains(out5, "   │ ╰─────▲ outer block"));
+
+    return bad;
+};
+
+pro[] test_golden_unicode_tabs_eol_and_zero_width(): int = {
+    var[mut] bad: int = 0;
+    var[mut] cfg: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg.context_before = 0;
+    cfg.context_after = 0;
+
+    // 7. Zero-width / EOF caret (▲).
+    var c7: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "eof.fol", "let x = 1");
+    var d7: libdiag::Diagnostic = libdiag::diag_error("expected semicolon")
+    .with_primary(libdiag::span_point(0, 9), "insert `;` here");
+    var out7: str = libdiag::render_plain([bor]d7, [bor]c7, [bor]cfg);
+    var want7: str = "error: expected semicolon\n"
+    + "   ╭─[ eof.fol:1:10 ]\n"
+    + " 1 │ let x = 1\n"
+    + "   │          ▲\n"
+    + "   │          ╰── insert `;` here\n"
+    + "───╯";
+    bad = bad + expect_true("golden 7: zero-width EOF caret ▲", out7 == want7);
+
+    // 8. Tab expansion alignment.
+    var c8: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "tab.fol", "\tfoo\tbar");
+    var d8: libdiag::Diagnostic = libdiag::diag_error("bad ident")
+    .with_primary(libdiag::span_new(0, 5, 8), "here");
+    var out8: str = libdiag::render_plain([bor]d8, [bor]c8, [bor]cfg);
+    var want8: str = "error: bad ident\n"
+    + "   ╭─[ tab.fol:1:6 ]\n"
+    + " 1 │     foo bar\n"
+    + "   │         ─┬─\n"
+    + "   │          ╰── here\n"
+    + "───╯";
+    bad = bad + expect_true("golden 8: tab alignment matches expanded columns", out8 == want8);
+
+    // 9. CJK wide glyphs, ZWJ emoji, combining marks, and RTL text.
+    var comb_b: vec[u8] = { 101, 204, 129 };
+    var comb_e: str = .str_from_bytes(comb_b);
+    var uni_line: str = "日本語 " + comb_e + " 👨‍👩‍👧‍👦 שלום ok";
+    var c9: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "uni.fol", uni_line);
+    var ok_pos: int = .len(uni_line) - 2;
+    var d9: libdiag::Diagnostic = libdiag::diag_error("unicode alignment")
+    .with_primary(libdiag::span_new(0, ok_pos, .len(uni_line)), "aligned");
+    var out9: str = libdiag::render_plain([bor]d9, [bor]c9, [bor]cfg);
+    // Display columns before "ok": 日本語(6) + ' '(1) + é(1) + ' '(1) + 👨‍👩‍👧‍👦(2) + ' '(1) + שלום(4) + ' '(1) = 17.
+    bad = bad + expect_true("golden 9: CJK/combining/ZWJ/RTL aligns caret at col 17", std::strn::contains(out9, "   │                  ┬─\n   │                  ╰── aligned"));
+
+    // 10. CRLF and CR files.
+    var c10: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "crlf.fol", "first\r\nsecond\rthird");
+    var d10: libdiag::Diagnostic = libdiag::diag_error("line two")
+    .with_primary(libdiag::span_new(0, 7, 13), "crlf line");
+    var out10: str = libdiag::render_plain([bor]d10, [bor]c10, [bor]cfg);
+    bad = bad + expect_true("golden 10: CRLF & CR stripped cleanly without extra width", std::strn::contains(out10, " 2 │ second\n   │ ──┬───\n   │   ╰── crlf line"));
+
+    return bad;
+};
+
+pro[] test_golden_multifile_fix_snapshot_and_charsets(): int = {
+    var[mut] bad: int = 0;
+    var[mut] cfg: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg.context_before = 0;
+    cfg.context_after = 0;
+
+    // 11. Multi-file diagnostic + RelatedDiag.
+    var cm: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_add(libdiag::cache_new(), "a.fol", "use b;\nfoo(1);"), "b.fol", "fun foo(s: str) = {};");
+    var rel: libdiag::RelatedDiag = libdiag::related_new(libdiag::Severity::Note, "callee declared here")
+    .with_label(libdiag::label_primary(libdiag::span_new(1, 4, 7), "signature"));
+    var d11: libdiag::Diagnostic = libdiag::diag_error("wrong argument type")
+    .with_primary(libdiag::span_new(0, 11, 12), "expected `str`")
+    .with_secondary(libdiag::span_new(1, 8, 14), "parameter defined here")
+    .with_related(rel);
+    var out11: str = libdiag::render_plain([bor]d11, [bor]cm, [bor]cfg);
+    bad = bad + expect_true("golden 11: multi-file block + RelatedDiag rendered", std::strn::contains(out11, "   ╭─[ a.fol:2:5 ]") and std::strn::contains(out11, "   ├─[ b.fol:1:9 ]") and std::strn::contains(out11, "note: callee declared here"));
+
+    // 13. Inline Fix-It diff preview (single-line and multi-line).
+    var c13: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "vine.toml", "mtu_size = 1400\nport = 80");
+    var fix13: libdiag::FixSuggestion = libdiag::fix_single("replace with `mtu`", libdiag::Applicability::MachineApplicable, libdiag::span_new(0, 0, 8), "mtu");
+    var d13: libdiag::Diagnostic = libdiag::diag_warning("deprecated field name `mtu_size`")
+    .with_code("W014")
+    .with_primary(libdiag::span_new(0, 0, 8), "renamed to `mtu` in v0.2")
+    .with_fix(fix13);
+    var out13: str = libdiag::render_plain([bor]d13, [bor]c13, [bor]cfg);
+    bad = bad + expect_true("golden 13: single-line Fix-It diff preview", std::strn::contains(out13, "Help: replace with `mtu` (machine-applicable):") and std::strn::contains(out13, " 1 │ - mtu_size = 1400") and std::strn::contains(out13, " 1 │ + mtu = 1400"));
+
+    // 14. Snapshot CLI diagnostics (TransportFirst mode).
+    var words: vec[str] = { "ulimit", "-aZ" };
+    var snap: libdiag::Snapshot = libdiag::snapshot_of([bor]words);
+    var c14: libdiag::SourceCache = libdiag::snapshot_to_cache([bor]snap, "ulimit");
+    var cfg_tf: libdiag::RenderConfig = libdiag::render_config_transport_first();
+    var[mut] snap_ok: bol = false;
+    when (libdiag::snapshot_diag_option([bor]snap, "Z", "oslo: ulimit: -Z: invalid option", "not an option here", "ulimit: usage: ulimit [-HS]")) {
+        on(d14) {
+            var out14: str = libdiag::render_plain([bor]d14, [bor]c14, [bor]cfg_tf);
+            var want14: str = "oslo: ulimit: -Z: invalid option\n"
+            + "   ╭─[ ulimit:1:10 ]\n"
+            + " 1 │ ulimit -aZ\n"
+            + "   │          ┬\n"
+            + "   │          ╰── not an option here\n"
+            + "   │ Help: ulimit: usage: ulimit [-HS]\n"
+            + "───╯";
+            snap_ok = out14 == want14 and libdiag::render_transport([bor]d14, [bor]c14) == "oslo: ulimit: -Z: invalid option";
+        }
+        * {}
+    };
+    bad = bad + expect_true("golden 14: TransportFirst Snapshot flag-cluster diagnostic", snap_ok);
+
+    // 15. CharSet::Ascii, CharSet::Compact, and RendererStyle::Compact.
+    var cfg_asc: libdiag::RenderConfig = libdiag::render_config_ascii();
+    var out_asc: str = libdiag::render_plain([bor]d13, [bor]c13, [bor]cfg_asc);
+    var cfg_cmp: libdiag::RenderConfig = libdiag::render_config_compact();
+    var out_cmp: str = libdiag::render_plain([bor]d13, [bor]c13, [bor]cfg_cmp);
+    var[mut] cfg_cc: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg_cc.charset = libdiag::CharSet::Compact;
+    var out_cc: str = libdiag::render_plain([bor]d13, [bor]c13, [bor]cfg_cc);
+    bad = bad + expect_true("golden 15: Ascii, Compact charset, and Compact one-liner", std::strn::contains(out_asc, "/-[ vine.toml:1:1 ]") and std::strn::contains(out_asc, "---'") and std::strn::contains(out_cc, "+-[ vine.toml:1:1 ]") and out_cmp == "vine.toml:1:1: warning[W014]: deprecated field name `mtu_size`");
+
+    // Config flags: show_fix_diffs = false, max_width soft-wrapping, and 3-digit fix-diff gutter alignment.
+    var[mut] cfg_nodiff: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg_nodiff.show_fix_diffs = false;
+    var out_nodiff: str = libdiag::render_plain([bor]d13, [bor]c13, [bor]cfg_nodiff);
+    bad = bad + expect_true("show_fix_diffs=false suppresses diff lines", not std::strn::contains(out_nodiff, "- mtu_size = 1400") and not std::strn::contains(out_nodiff, "+ mtu = 1400"));
+
+    var d_wrap: libdiag::Diagnostic = libdiag::diag_error("wrap test")
+    .with_primary(libdiag::span_new(0, 0, 8), "here")
+    .with_note("alpha beta gamma delta epsilon zeta eta theta")
+    .with_help("one two three four five six seven eight nine");
+    var[mut] cfg_wrap: libdiag::RenderConfig = libdiag::render_config_default();
+    cfg_wrap.max_width = 32;
+    cfg_wrap.context_before = 0;
+    cfg_wrap.context_after = 0;
+    var out_wrap: str = libdiag::render_plain([bor]d_wrap, [bor]c13, [bor]cfg_wrap);
+    bad = bad + expect_true("max_width soft-wraps notes and helps with 6-space continuation indent", std::strn::contains(out_wrap, "   │ Note: alpha beta gamma\n   │       delta epsilon zeta") and std::strn::contains(out_wrap, "   │ Help: one two three four\n   │       five six seven eight"));
+
+    // 3-digit fix-diff line number (line 105) widens gutter_w to 3 for all rows.
+    var[mut] long_src: str = "line1\nlabel_here\n";
+    var[mut] ln_i: int = 3;
+    while (ln_i < 105) {
+        long_src = long_src + "pad\n";
+        ln_i = ln_i + 1;
+    };
+    var fix_off: int = .len(long_src);
+    long_src = long_src + "old_val = 1\n";
+    var c_long: libdiag::SourceCache = libdiag::cache_add(libdiag::cache_new(), "long.toml", long_src);
+    var fix_105: libdiag::FixSuggestion = libdiag::fix_single("update line 105", libdiag::Applicability::MachineApplicable, libdiag::span_new(0, fix_off, fix_off + 7), "new_val");
+    var d_long: libdiag::Diagnostic = libdiag::diag_warning("distant fix")
+    .with_primary(libdiag::span_new(0, 6, 16), "triggered here")
+    .with_fix(fix_105);
+    var out_long: str = libdiag::render_plain([bor]d_long, [bor]c_long, [bor]cfg);
+    bad = bad + expect_true("3-digit fix line 105 widens gutter_w to 3 across box", std::strn::contains(out_long, "    ╭─[ long.toml:2:1 ]") and std::strn::contains(out_long, "  2 │ label_here") and std::strn::contains(out_long, "105 │ - old_val = 1") and std::strn::contains(out_long, "105 │ + new_val = 1") and std::strn::contains(out_long, "────╯"));
+
+    return bad;
+};
+
+pro[] run_layout_golden_tests(): int = {
+    var[mut] bad: int = 0;
+    bad = bad + test_golden_inline_and_overlapping();
+    bad = bad + test_golden_multiline_and_gaps();
+    bad = bad + test_golden_unicode_tabs_eol_and_zero_width();
+    bad = bad + test_golden_multifile_fix_snapshot_and_charsets();
+    return bad;
+};
