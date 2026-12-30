@@ -47,6 +47,11 @@ pro[] test_env_and_tty_policy_matrix(): int = {
     var out_pipe_forced: str = libdiag::format_for_env([bor]diag, [bor]cache, [bor]cfg, [bor]env_pipe_forced);
     bad = bad + expect_true("pipe (draw_rich=false) emits plain one-liner with ZERO ANSI even with CLICOLOR_FORCE", out_pipe_forced == "app.fol:1:9: error[E001]: undefined ident\n" and libcolr::strip_ansi(out_pipe_forced) == out_pipe_forced);
 
+    var rep: libdiag::Report = libdiag::report_new().push_diag(diag);
+    var rep_pipe: str = libdiag::format_report_for_env([bor]rep, [bor]cache, [bor]cfg, [bor]env_pipe_forced);
+    var rep_tty: str = libdiag::format_report_for_env([bor]rep, [bor]cache, [bor]cfg, [bor]env_tty_nocolor);
+    bad = bad + expect_true("format_report_for_env matches pipe transport and TTY rich faces", rep_pipe == out_pipe_forced and rep_tty == out_tty_nocolor);
+
     return bad;
 };
 
@@ -61,8 +66,9 @@ pro[] test_load_file_capped(): int = {
     var[mut] bad: int = 0;
     var[mut] cache: libdiag::SourceCache = libdiag::cache_new();
 
-    // Missing file -> FileReadFailed.
+    // Missing file and directory -> FileReadFailed.
     bad = bad + expect_true("missing file reports FileReadFailed", load_err_kind([mut, bor]cache, "/tmp/libdiag-does-not-exist-987654.fol", 1024, libdiag::DiagErrorKind::FileReadFailed));
+    bad = bad + expect_true("directory path reports FileReadFailed", load_err_kind([mut, bor]cache, "/tmp", 1024, libdiag::DiagErrorKind::FileReadFailed));
 
     // Valid UTF-8 file loads cleanly.
     var p_ok: str = std::fs::temp_path("libdiag-ok-");

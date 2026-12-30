@@ -55,6 +55,16 @@ pro[] test_json_escape_and_native_export(): int = {
     bad = bad + expect_true("LSP 3.17 computes exact 0-based UTF-16 range (3..5) for surrogate pair 🚀", std::strn::contains(lsp1, "\"range\":{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":5}}") and std::strn::contains(lsp1, "\"severity\":1") and std::strn::contains(lsp1, "\"codeDescription\":{\"href\":\"https://fol.dev/E0308\"}") and std::strn::contains(lsp1, "\"relatedInformation\":["));
     bad = bad + expect_true("LSP 3.17 report maps Error=1, Warning=2, Advice=4", std::strn::contains(lsp_rep, "\"severity\":1") and std::strn::contains(lsp_rep, "\"severity\":2") and std::strn::contains(lsp_rep, "\"severity\":4"));
 
+    // Optional dump hook for external RFC 8259 validation via jq.
+    var dump_dir: str = std::os::env("LIBDIAG_DUMP_EXPORTS");
+    if (.len(dump_dir) > 0) {
+        var _w1: int = std::fs::write_file(dump_dir + "/diag.json", j_single);
+        var _w2: int = std::fs::write_file(dump_dir + "/report.json", j_rep);
+        var _w3: int = std::fs::write_file(dump_dir + "/report.sarif.json", sarif);
+        var _w4: int = std::fs::write_file(dump_dir + "/lsp.json", lsp1);
+        var _w5: int = std::fs::write_file(dump_dir + "/report.lsp.json", lsp_rep);
+    };
+
     return bad;
 };
 
