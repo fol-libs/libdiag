@@ -1,4 +1,5 @@
 use std: pkg = {"std"};
+use libcolr: pkg = {"libcolr"};
 use libdiag: loc = {"../src"};
 
 pro[] expect_true(label: str, ok: bol): int = {
@@ -10,17 +11,117 @@ pro[] expect_true(label: str, ok: bol): int = {
     return 1;
 };
 
+pro[] test_constants_and_enums(): int = {
+    var[mut] bad: int = 0;
+
+    bad = bad + expect_true("version is 0.1.0", libdiag::VERSION == "0.1.0");
+    bad = bad + expect_true("default tab width is 4", libdiag::DEFAULT_TAB_WIDTH == 4);
+    bad = bad + expect_true("default max file bytes is 1 MiB", libdiag::DEFAULT_MAX_FILE_BYTES == 1048576);
+
+    var s_err: libdiag::Severity = libdiag::Severity::Error;
+    var s_warn: libdiag::Severity = libdiag::Severity::Warning;
+    var s_note: libdiag::Severity = libdiag::Severity::Note;
+    var s_help: libdiag::Severity = libdiag::Severity::Help;
+    var s_adv: libdiag::Severity = libdiag::Severity::Advice;
+    var s_cust: libdiag::Severity = libdiag::Severity::Custom("lint");
+    var s_cust2: libdiag::Severity = libdiag::Severity::Custom("lint");
+    var s_cust3: libdiag::Severity = libdiag::Severity::Custom("other");
+
+    bad = bad + expect_true("severity names", libdiag::severity_name([bor]s_err) == "error" and libdiag::severity_name([bor]s_warn) == "warning" and libdiag::severity_name([bor]s_note) == "note" and libdiag::severity_name([bor]s_help) == "help" and libdiag::severity_name([bor]s_adv) == "advice" and libdiag::severity_name([bor]s_cust) == "lint");
+    bad = bad + expect_true("severity eq matches custom payloads", libdiag::severity_eq([bor]s_cust, [bor]s_cust2) and not libdiag::severity_eq([bor]s_cust, [bor]s_cust3) and not libdiag::severity_eq([bor]s_err, [bor]s_warn));
+
+    var a_mach: libdiag::Applicability = libdiag::Applicability::MachineApplicable;
+    var a_maybe: libdiag::Applicability = libdiag::Applicability::MaybeIncorrect;
+    var a_ph: libdiag::Applicability = libdiag::Applicability::HasPlaceholders;
+    var a_un: libdiag::Applicability = libdiag::Applicability::Unspecified;
+    bad = bad + expect_true("applicability names", libdiag::applicability_name([bor]a_mach) == "machine-applicable" and libdiag::applicability_name([bor]a_maybe) == "maybe-incorrect" and libdiag::applicability_name([bor]a_ph) == "has-placeholders" and libdiag::applicability_name([bor]a_un) == "unspecified");
+
+    var p_lbl: libdiag::LabelStyle = libdiag::LabelStyle::Primary;
+    var s_lbl: libdiag::LabelStyle = libdiag::LabelStyle::Secondary;
+    bad = bad + expect_true("label style eq", libdiag::label_style_eq([bor]p_lbl, [bor]p_lbl) and not libdiag::label_style_eq([bor]p_lbl, [bor]s_lbl));
+
+    var cs_u: libdiag::CharSet = libdiag::CharSet::Unicode;
+    var cs_a: libdiag::CharSet = libdiag::CharSet::Ascii;
+    var cs_c: libdiag::CharSet = libdiag::CharSet::Compact;
+    bad = bad + expect_true("charset tags distinct", libdiag::charset_tag([bor]cs_u) == 0 and libdiag::charset_tag([bor]cs_a) == 1 and libdiag::charset_tag([bor]cs_c) == 2);
+
+    var m_auto: libdiag::DiagMode = libdiag::DiagMode::Auto;
+    var m_alw: libdiag::DiagMode = libdiag::DiagMode::Always;
+    var m_nev: libdiag::DiagMode = libdiag::DiagMode::Never;
+    bad = bad + expect_true("diag mode tags distinct", libdiag::diag_mode_tag([bor]m_auto) == 0 and libdiag::diag_mode_tag([bor]m_alw) == 1 and libdiag::diag_mode_tag([bor]m_nev) == 2);
+
+    var rs_r: libdiag::RendererStyle = libdiag::RendererStyle::Rich;
+    var rs_t: libdiag::RendererStyle = libdiag::RendererStyle::TransportFirst;
+    var rs_c: libdiag::RendererStyle = libdiag::RendererStyle::Compact;
+    bad = bad + expect_true("renderer style tags distinct", libdiag::renderer_style_tag([bor]rs_r) == 0 and libdiag::renderer_style_tag([bor]rs_t) == 1 and libdiag::renderer_style_tag([bor]rs_c) == 2);
+
+    var err: libdiag::DiagError = libdiag::diag_error_new(libdiag::DiagErrorKind::OverlappingEdits, "overlap", 12);
+    var k_ov: libdiag::DiagErrorKind = libdiag::DiagErrorKind::OverlappingEdits;
+    bad = bad + expect_true("diag error record fields", libdiag::diag_error_kind_eq([bor]err.kind, [bor]k_ov) and err.message == "overlap" and err.offset == 12);
+
+    return bad;
+};
+
+pro[] test_records_and_math(): int = {
+    var[mut] bad: int = 0;
+
+    var sp: libdiag::Span = { file_id = 0, start = 4, end = 9 };
+    var pos: libdiag::TextPos = { byte_offset = 4, line = 1, col = 5, utf16_col = 4, display_col = 4 };
+    var lbl: libdiag::Label = {
+        span = sp,
+        message = "bad token",
+        style = libdiag::LabelStyle::Primary,
+        order = 0,
+        priority = 1,
+        has_color = true,
+        color = libcolr::color_rgb(215, 95, 95),
+    };
+    var ed: libdiag::TextEdit = { span = sp, replacement = "good" };
+    var fix: libdiag::FixSuggestion = {
+        message = "replace token",
+        applicability = libdiag::Applicability::MachineApplicable,
+        edits = { ed },
+    };
+    var rel: libdiag::RelatedDiag = {
+        severity = libdiag::Severity::Note,
+        code = "",
+        message = "first declared here",
+        doc_url = "",
+        labels = {},
+        notes = {},
+        helps = {},
+    };
+    var diag: libdiag::Diagnostic = {
+        severity = libdiag::Severity::Error,
+        code = "E001",
+        message = "type mismatch",
+        transport_override = "",
+        doc_url = "https://example.org/E001",
+        labels = { lbl },
+        notes = { "note 1" },
+        helps = { "help 1" },
+        fixes = { fix },
+        related = { rel },
+    };
+    var rep: libdiag::Report = { diagnostics = { diag } };
+    bad = bad + expect_true("records construct cleanly", pos.line == 1 and .len(rep.diagnostics) == 1 and .len(diag.labels) == 1 and .len(diag.fixes) == 1 and .len(diag.related) == 1);
+
+    bad = bad + expect_true("clamp_offset handles negative, in-range, OOB, zero len", libdiag::clamp_offset(0 - 5, 10) == 0 and libdiag::clamp_offset(4, 10) == 4 and libdiag::clamp_offset(99, 10) == 10 and libdiag::clamp_offset(5, 0) == 0 and libdiag::clamp_offset(5, 0 - 3) == 0);
+    bad = bad + expect_true("span_norm orders reversed and OOB spans", libdiag::span_norm_lo(20, 5, 12) == 5 and libdiag::span_norm_hi(20, 5, 12) == 12 and libdiag::span_norm_lo(0 - 4, 3, 10) == 0 and libdiag::span_norm_hi(0 - 4, 3, 10) == 3);
+    bad = bad + expect_true("gutter_width_for_line steps", libdiag::gutter_width_for_line(1) == 2 and libdiag::gutter_width_for_line(99) == 2 and libdiag::gutter_width_for_line(100) == 3 and libdiag::gutter_width_for_line(9999) == 4 and libdiag::gutter_width_for_line(1000000) == 7);
+    bad = bad + expect_true("next_tab_stop advances to multiples", libdiag::next_tab_stop(0, 4) == 4 and libdiag::next_tab_stop(1, 4) == 4 and libdiag::next_tab_stop(3, 4) == 4 and libdiag::next_tab_stop(4, 4) == 8 and libdiag::next_tab_stop(5, 8) == 8 and libdiag::next_tab_stop(2, 0) == 3);
+    bad = bad + expect_true("ctx_window clamps to [1, total]", libdiag::ctx_window_start(1, 3) == 1 and libdiag::ctx_window_start(5, 2) == 3 and libdiag::ctx_window_end(9, 5, 10) == 10 and libdiag::ctx_window_end(4, 2, 10) == 6);
+    bad = bad + expect_true("lsp_severity_code maps 0..5 to 1..4", libdiag::lsp_severity_code(0) == 1 and libdiag::lsp_severity_code(1) == 2 and libdiag::lsp_severity_code(2) == 3 and libdiag::lsp_severity_code(3) == 4 and libdiag::lsp_severity_code(5) == 4);
+    bad = bad + expect_true("intervals_overlap handles touching vs overlapping", libdiag::intervals_overlap(2, 6, 5, 9) and libdiag::intervals_overlap(5, 9, 2, 6) and not libdiag::intervals_overlap(2, 5, 5, 9) and not libdiag::intervals_overlap(5, 5, 5, 5));
+
+    return bad;
+};
+
 pro[] main(): int = {
     var[mut] bad: int = 0;
 
-    bad = bad + expect_true(
-        "version constant is non-empty",
-        .len(libdiag::VERSION) > 0
-    );
-    bad = bad + expect_true(
-        "greeting formats target",
-        libdiag::greeting("fol") == "hello, fol"
-    );
+    bad = bad + test_constants_and_enums();
+    bad = bad + test_records_and_math();
 
     std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
     return bad;

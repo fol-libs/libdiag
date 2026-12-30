@@ -1,0 +1,410 @@
+// Canonical libdiag enums, non-recursive records, helpers, and formal proofs.
+
+typ[exp] Severity: ent = {
+    con Error;
+    con Warning;
+    con Note;
+    con Help;
+    con Advice;
+    con Custom: str;
+};
+
+typ[exp] LabelStyle: ent = {
+    con Primary;
+    con Secondary;
+};
+
+typ[exp] Applicability: ent = {
+    con MachineApplicable;
+    con MaybeIncorrect;
+    con HasPlaceholders;
+    con Unspecified;
+};
+
+typ[exp] CharSet: ent = {
+    con Unicode;
+    con Ascii;
+    con Compact;
+};
+
+typ[exp] DiagMode: ent = {
+    con Auto;
+    con Always;
+    con Never;
+};
+
+typ[exp] RendererStyle: ent = {
+    con Rich;
+    con TransportFirst;
+    con Compact;
+};
+
+typ[exp] DiagErrorKind: ent = {
+    con InvalidFileId;
+    con SpanOutOfBounds;
+    con InvalidUtf8Boundary;
+    con OverlappingEdits;
+    con FileTooLarge;
+    con FileReadFailed;
+    con InvalidUtf8File;
+};
+
+typ[exp] DiagError: rec = {
+    kind: DiagErrorKind,
+    message: str,
+    offset: int,
+};
+
+// Half-open byte range [start, end) within file_id.
+typ[exp] Span: rec = {
+    file_id: int,
+    start: int,
+    end: int,
+};
+
+// Resolved 1-based line/scalar-col plus 0-based UTF-16 and display columns.
+typ[exp] TextPos: rec = {
+    byte_offset: int,
+    line: int,
+    col: int,
+    utf16_col: int,
+    display_col: int,
+};
+
+typ[exp] Label: rec = {
+    span: Span,
+    message: str,
+    style: LabelStyle,
+    order: int,
+    priority: int,
+    has_color: bol,
+    color: libcolr::Color,
+};
+
+typ[exp] TextEdit: rec = {
+    span: Span,
+    replacement: str,
+};
+
+typ[exp] FixSuggestion: rec = {
+    message: str,
+    applicability: Applicability,
+    edits: vec[TextEdit],
+};
+
+// Non-recursive related diagnostic record.
+typ[exp] RelatedDiag: rec = {
+    severity: Severity,
+    code: str,
+    message: str,
+    doc_url: str,
+    labels: vec[Label],
+    notes: vec[str],
+    helps: vec[str],
+};
+
+typ[exp] Diagnostic: rec = {
+    severity: Severity,
+    code: str,
+    message: str,
+    transport_override: str,
+    doc_url: str,
+    labels: vec[Label],
+    notes: vec[str],
+    helps: vec[str],
+    fixes: vec[FixSuggestion],
+    related: vec[RelatedDiag],
+};
+
+typ[exp] Report: rec = {
+    diagnostics: vec[Diagnostic],
+};
+
+// Enum tag, name, and equality helpers.
+fun[exp] severity_tag(sev[bor]: Severity): int = {
+    when (sev) {
+        is(Severity::Error) { return 0; }
+        is(Severity::Warning) { return 1; }
+        is(Severity::Note) { return 2; }
+        is(Severity::Help) { return 3; }
+        is(Severity::Advice) { return 4; }
+        is(Severity::Custom(_)) { return 5; }
+    };
+};
+
+fun[exp] severity_name(sev[bor]: Severity): str = {
+    when (sev) {
+        is(Severity::Error) { return "error"; }
+        is(Severity::Warning) { return "warning"; }
+        is(Severity::Note) { return "note"; }
+        is(Severity::Help) { return "help"; }
+        is(Severity::Advice) { return "advice"; }
+        is(Severity::Custom(tag)) { return tag; }
+    };
+};
+
+fun[exp] severity_eq(a[bor]: Severity, b[bor]: Severity): bol = {
+    if (severity_tag(a) != severity_tag(b)) {
+        return false;
+    };
+    return severity_name(a) == severity_name(b);
+};
+
+fun[exp] label_style_tag(st[bor]: LabelStyle): int = {
+    when (st) {
+        is(LabelStyle::Primary) { return 0; }
+        is(LabelStyle::Secondary) { return 1; }
+    };
+};
+
+fun[exp] label_style_eq(a[bor]: LabelStyle, b[bor]: LabelStyle): bol = {
+    return label_style_tag(a) == label_style_tag(b);
+};
+
+fun[exp] applicability_tag(app[bor]: Applicability): int = {
+    when (app) {
+        is(Applicability::MachineApplicable) { return 0; }
+        is(Applicability::MaybeIncorrect) { return 1; }
+        is(Applicability::HasPlaceholders) { return 2; }
+        is(Applicability::Unspecified) { return 3; }
+    };
+};
+
+fun[exp] applicability_name(app[bor]: Applicability): str = {
+    when (app) {
+        is(Applicability::MachineApplicable) { return "machine-applicable"; }
+        is(Applicability::MaybeIncorrect) { return "maybe-incorrect"; }
+        is(Applicability::HasPlaceholders) { return "has-placeholders"; }
+        is(Applicability::Unspecified) { return "unspecified"; }
+    };
+};
+
+fun[exp] applicability_eq(a[bor]: Applicability, b[bor]: Applicability): bol = {
+    return applicability_tag(a) == applicability_tag(b);
+};
+
+fun[exp] charset_tag(cs[bor]: CharSet): int = {
+    when (cs) {
+        is(CharSet::Unicode) { return 0; }
+        is(CharSet::Ascii) { return 1; }
+        is(CharSet::Compact) { return 2; }
+    };
+};
+
+fun[exp] charset_eq(a[bor]: CharSet, b[bor]: CharSet): bol = {
+    return charset_tag(a) == charset_tag(b);
+};
+
+fun[exp] diag_mode_tag(m[bor]: DiagMode): int = {
+    when (m) {
+        is(DiagMode::Auto) { return 0; }
+        is(DiagMode::Always) { return 1; }
+        is(DiagMode::Never) { return 2; }
+    };
+};
+
+fun[exp] diag_mode_eq(a[bor]: DiagMode, b[bor]: DiagMode): bol = {
+    return diag_mode_tag(a) == diag_mode_tag(b);
+};
+
+fun[exp] renderer_style_tag(rs[bor]: RendererStyle): int = {
+    when (rs) {
+        is(RendererStyle::Rich) { return 0; }
+        is(RendererStyle::TransportFirst) { return 1; }
+        is(RendererStyle::Compact) { return 2; }
+    };
+};
+
+fun[exp] renderer_style_eq(a[bor]: RendererStyle, b[bor]: RendererStyle): bol = {
+    return renderer_style_tag(a) == renderer_style_tag(b);
+};
+
+fun[exp] diag_error_kind_tag(k[bor]: DiagErrorKind): int = {
+    when (k) {
+        is(DiagErrorKind::InvalidFileId) { return 0; }
+        is(DiagErrorKind::SpanOutOfBounds) { return 1; }
+        is(DiagErrorKind::InvalidUtf8Boundary) { return 2; }
+        is(DiagErrorKind::OverlappingEdits) { return 3; }
+        is(DiagErrorKind::FileTooLarge) { return 4; }
+        is(DiagErrorKind::FileReadFailed) { return 5; }
+        is(DiagErrorKind::InvalidUtf8File) { return 6; }
+    };
+};
+
+fun[exp] diag_error_kind_eq(a[bor]: DiagErrorKind, b[bor]: DiagErrorKind): bol = {
+    return diag_error_kind_tag(a) == diag_error_kind_tag(b);
+};
+
+fun[exp] diag_error_new(kind: DiagErrorKind, message: str, offset: int): DiagError = {
+    return {
+        kind = kind,
+        message = message,
+        offset = offset,
+    };
+};
+
+// Pure offset, span, gutter, tab-stop, context-window, and overlap math.
+fun[exp] clamp_offset(off: int, len: int): int = {
+    if (len <= 0) {
+        return 0;
+    };
+    if (off < 0) {
+        return 0;
+    };
+    if (off > len) {
+        return len;
+    };
+    return off;
+};
+
+fun[exp] span_norm_lo(s: int, e: int, len: int): int = {
+    var cs: int = clamp_offset(s, len);
+    var ce: int = clamp_offset(e, len);
+    if (cs <= ce) {
+        return cs;
+    };
+    return ce;
+};
+
+fun[exp] span_norm_hi(s: int, e: int, len: int): int = {
+    var cs: int = clamp_offset(s, len);
+    var ce: int = clamp_offset(e, len);
+    if (cs <= ce) {
+        return ce;
+    };
+    return cs;
+};
+
+fun[exp] gutter_width_for_line(line_no: int): int = {
+    if (line_no < 100) {
+        return 2;
+    };
+    if (line_no < 1000) {
+        return 3;
+    };
+    if (line_no < 10000) {
+        return 4;
+    };
+    if (line_no < 100000) {
+        return 5;
+    };
+    if (line_no < 1000000) {
+        return 6;
+    };
+    return 7;
+};
+
+fun[exp] next_tab_stop(col: int, tw: int): int = {
+    if (tw <= 0) {
+        return col + 1;
+    };
+    return col + (tw - (col % tw));
+};
+
+fun[exp] ctx_window_start(line: int, before: int): int = {
+    if (before <= 0) {
+        if (line < 1) {
+            return 1;
+        };
+        return line;
+    };
+    if (line <= before) {
+        return 1;
+    };
+    return line - before;
+};
+
+fun[exp] ctx_window_end(line: int, after: int, total: int): int = {
+    if (line >= total) {
+        return total;
+    };
+    if (after <= 0) {
+        return line;
+    };
+    if (after >= total - line) {
+        return total;
+    };
+    return line + after;
+};
+
+fun[exp] lsp_severity_code(sev_tag: int): int = {
+    if (sev_tag == 0) {
+        return 1;
+    };
+    if (sev_tag == 1) {
+        return 2;
+    };
+    if (sev_tag == 2) {
+        return 3;
+    };
+    return 4;
+};
+
+fun[exp] intervals_overlap(a_lo: int, a_hi: int, b_lo: int, b_hi: int): bol = {
+    if (a_lo >= b_hi) {
+        return false;
+    };
+    if (b_lo >= a_hi) {
+        return false;
+    };
+    return true;
+};
+
+// Formal proofs verified by fol code check.
+thm[exp] clamp_offset_in_bounds(off, len: int):
+len >= 0 -> 0 <= clamp_offset(off, len) and clamp_offset(off, len) <= len = prf {
+    fix h;
+    unf clamp_offset;
+    lia;
+};
+
+thm[exp] span_norm_ordered(s, e, len: int):
+len >= 0 ->
+0 <= span_norm_lo(s, e, len)
+and span_norm_lo(s, e, len) <= span_norm_hi(s, e, len)
+and span_norm_hi(s, e, len) <= len = prf {
+    fix h;
+    unf span_norm_lo, span_norm_hi, clamp_offset;
+    lia;
+};
+
+thm[exp] gutter_width_min_two(line_no: int):
+gutter_width_for_line(line_no) >= 2 = prf {
+    unf gutter_width_for_line;
+    lia;
+};
+
+thm[exp] gutter_width_monotone_step(a, b: int):
+a <= b -> gutter_width_for_line(a) <= gutter_width_for_line(b) = prf {
+    fix h;
+    unf gutter_width_for_line;
+    lia;
+};
+
+thm[exp] tab_stop_strictly_advances(col, tw: int):
+col >= 0 and col <= 1000000000 and tw >= 1 and tw <= 64 ->
+col < next_tab_stop(col, tw) and next_tab_stop(col, tw) <= col + tw = prf {
+    unf next_tab_stop;
+    fix h;
+    lia;
+};
+
+thm[exp] context_window_covers_line(line, before, after, total: int):
+1 <= line and line <= total and before >= 0 and after >= 0 ->
+ctx_window_start(line, before) <= line and line <= ctx_window_end(line, after, total) = prf {
+    unf ctx_window_start, ctx_window_end;
+    fix h;
+    lia;
+};
+
+thm[exp] lsp_severity_valid(tag: int):
+1 <= lsp_severity_code(tag) and lsp_severity_code(tag) <= 4 = prf {
+    unf lsp_severity_code;
+    lia;
+};
+
+thm[exp] intervals_overlap_symmetric(a_lo, a_hi, b_lo, b_hi: int):
+intervals_overlap(a_lo, a_hi, b_lo, b_hi) -> intervals_overlap(b_lo, b_hi, a_lo, a_hi) = prf {
+    unf intervals_overlap;
+    lia;
+};
