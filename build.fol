@@ -2,7 +2,7 @@ pro[] build(): non = {
     var build = .build();
     build.meta({
         name = "libdiag",
-        version = "0.1.0",
+        version = "0.2.0",
         kind = "lib",
         description = "Pure-FOL multi-file, multi-span source diagnostic renderer, Fix-It engine, and JSON/SARIF/LSP exporter",
         license = "MIT",

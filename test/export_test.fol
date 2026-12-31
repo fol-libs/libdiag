@@ -49,7 +49,7 @@ pro[] test_json_escape_and_native_export(): int = {
     var j_single: str = libdiag::export_json([bor]d1, [bor]cache);
     var j_rep: str = libdiag::export_report_json([bor]rep, [bor]cache);
     bad = bad + expect_true("export_json emits escaped message, labels, fixes, and related", std::strn::contains(j_single, "\"severity\":\"error\"") and std::strn::contains(j_single, "\"code\":\"E0308\"") and std::strn::contains(j_single, "\"message\":\"bad \\\"token\\\"\"") and std::strn::contains(j_single, "\"applicability\":\"machine-applicable\"") and std::strn::contains(j_single, "\"related\":["));
-    bad = bad + expect_true("export_report_json wraps diagnostics array with version", std::strn::contains(j_rep, "\"version\":\"0.1.0\"") and std::strn::contains(j_rep, "\"diagnostics\":["));
+    bad = bad + expect_true("export_report_json wraps diagnostics array with version", std::strn::contains(j_rep, "\"version\":\"0.2.0\"") and std::strn::contains(j_rep, "\"diagnostics\":["));
 
     // SARIF 2.1.0 verification: schema, deduplicated rules, levels, relatedLocations, fixes, properties.
     var sarif: str = libdiag::export_sarif([bor]rep, [bor]cache, "libdiag-test", "0.1.0", "https://fol.dev");

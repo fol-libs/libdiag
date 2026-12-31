@@ -27,7 +27,7 @@ A `FixSuggestion` pairs a human description and an `Applicability` level (`Machi
 ### Native `libdiag` JSON
 
 - `export_json(diag, cache)` emits a structured JSON object with `severity`, `code`, `message`, `doc_url`, resolved `labels` (clamped byte offsets + 1-based line/col), `notes`, `helps`, `fixes` (with edit spans clamped against cached files), and `related`.
-- `export_report_json(rep, cache)` wraps a `Report` as `{"version":"0.1.0","diagnostics":[...]}`.
+- `export_report_json(rep, cache)` wraps a `Report` as `{"version":"0.2.0","diagnostics":[...]}`.
 
 ### SARIF 2.1.0
 

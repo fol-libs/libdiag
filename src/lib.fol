@@ -4,6 +4,6 @@ use std: pkg = {"std"};
 use libcolr: pkg = {"libcolr"};
 use libunic: pkg = {"libunic"};
 
-con[exp] VERSION: str = "0.1.0";
+con[exp] VERSION: str = "0.2.0";
 con[exp] DEFAULT_TAB_WIDTH: int = 4;
 con[exp] DEFAULT_MAX_FILE_BYTES: int = 1048576;

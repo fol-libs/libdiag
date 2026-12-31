@@ -15,7 +15,7 @@ pro[] expect_true(label: str, ok: bol): int = {
 pro[] test_constants_and_enums(): int = {
     var[mut] bad: int = 0;
 
-    bad = bad + expect_true("version is 0.1.0", libdiag::VERSION == "0.1.0");
+    bad = bad + expect_true("version is 0.2.0", libdiag::VERSION == "0.2.0");
     bad = bad + expect_true("default tab width is 4", libdiag::DEFAULT_TAB_WIDTH == 4);
     bad = bad + expect_true("default max file bytes is 1 MiB", libdiag::DEFAULT_MAX_FILE_BYTES == 1048576);
 
