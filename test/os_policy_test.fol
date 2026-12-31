@@ -86,8 +86,8 @@ pro[] test_load_file_capped(): int = {
     bad = bad + expect_true("directory path reports FileReadFailed", load_err_kind([mut, bor]cache, "/tmp", 1024, libdiag::DiagErrorKind::FileReadFailed));
 
     // Valid UTF-8 file loads cleanly.
-    var p_ok: str = std::fs::temp_path("libdiag-ok-");
-    var _w_ok: int = std::fs::write_file(p_ok, "hello\nworld\n");
+    var p_ok: str = std::fs::temp_path("libdiag-ok-") || panic "no temporary folder";
+    std::fs::write_file(p_ok, "hello\nworld\n") || panic "cannot write the test file";
     var loaded_id: int = libdiag::load_file_capped([mut, bor]cache, p_ok, 1024) || on(_) { 0 - 1 };
     var[mut] ok_text: bol = false;
     when (libdiag::cache_get([bor]cache, loaded_id)) {
@@ -101,11 +101,9 @@ pro[] test_load_file_capped(): int = {
     var _rm_ok: int = .remove_file(p_ok);
 
     // Invalid UTF-8 bytes -> InvalidUtf8File.
-    var p_bad: str = std::fs::temp_path("libdiag-badutf8-");
-    var h_bad: int = std::fs::open_write(p_bad);
+    var p_bad: str = std::fs::temp_path("libdiag-badutf8-") || panic "no temporary folder";
     var raw_bad: vec[u8] = { 65, 255, 254, 66 };
-    var _wb: int = std::fs::write_chunk(h_bad, [mov]raw_bad);
-    var _cb: int = std::fs::close(h_bad);
+    std::fs::write_bytes(p_bad, [bor]raw_bad) || panic "cannot write the test file";
     bad = bad + expect_true("invalid UTF-8 file reports InvalidUtf8File", load_err_kind([mut, bor]cache, p_bad, 1024, libdiag::DiagErrorKind::InvalidUtf8File));
     var _rm_bad: int = .remove_file(p_bad);
 

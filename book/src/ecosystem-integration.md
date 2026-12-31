@@ -34,7 +34,7 @@ fun from_bash_diag(file_id: int, found[bor]: bdiag::Diag): libdiag::Diagnostic =
     };
     var wanted: vec[str] = bdiag::expected_text(found);
     if (.len(wanted) > 0) {
-        d = d.with_help("expected `" + std::strn::join(wanted, "`, `") + "`");
+        d = d.with_help("expected `" + std::strn::join([bor]wanted, "`, `") + "`");
     };
     return d;
 };

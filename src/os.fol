@@ -81,21 +81,17 @@ pro[exp] load_file_capped(cache[mut, bor]: SourceCache, path: str, max_bytes: in
     if (cap <= 0) {
         cap = DEFAULT_MAX_FILE_BYTES;
     };
-    var handle: int = std::fs::open_read(path);
-    if (handle < 0) {
+    var handle: std::fs::File = std::fs::open_read(path) || {
         report diag_error_new(DiagErrorKind::FileReadFailed, "failed to open file: " + path, 0);
     };
-    var st_raw: vec[int] = std::fs::fstat(handle);
-    if (.len(st_raw) >= 13) {
-        var st: std::fs::Stat = std::fs::stat_from_vec(st_raw);
-        if (std::fs::is_dir_mode(st.mode)) {
-            var _cd: int = std::fs::close(handle);
-            report diag_error_new(DiagErrorKind::FileReadFailed, "path is a directory: " + path, 0);
-        };
-        if (st.size > cap) {
-            var _cs: int = std::fs::close(handle);
-            report diag_error_new(DiagErrorKind::FileTooLarge, "file exceeds byte limit: " + path, st.size);
-        };
+    var st: std::fs::Stat = std::fs::fstat([bor]handle) || {
+        report diag_error_new(DiagErrorKind::FileReadFailed, "failed to read file: " + path, 0);
+    };
+    if (std::fs::is_dir_mode(st.mode)) {
+        report diag_error_new(DiagErrorKind::FileReadFailed, "path is a directory: " + path, 0);
+    };
+    if (st.size > cap) {
+        report diag_error_new(DiagErrorKind::FileTooLarge, "file exceeds byte limit: " + path, st.size);
     };
 
     var[mut] raw: vec[u8] = {};
@@ -108,10 +104,11 @@ pro[exp] load_file_capped(cache[mut, bor]: SourceCache, path: str, max_bytes: in
             want = rem_allow;
         };
         if (want <= 0) {
-            var _c1: int = std::fs::close(handle);
             report diag_error_new(DiagErrorKind::FileTooLarge, "file exceeds byte limit: " + path, .len(raw));
         };
-        var piece: vec[u8] = std::fs::read_chunk(handle, want);
+        var piece: vec[u8] = std::fs::read_chunk([bor]handle, want) || {
+            report diag_error_new(DiagErrorKind::FileReadFailed, "failed to read file: " + path, 0);
+        };
         var plen: int = .len(piece);
         if (plen == 0) {
             reading = false;
@@ -122,12 +119,10 @@ pro[exp] load_file_capped(cache[mut, bor]: SourceCache, path: str, max_bytes: in
                 i = i + 1;
             };
             if (.len(raw) > cap) {
-                var _c2: int = std::fs::close(handle);
                 report diag_error_new(DiagErrorKind::FileTooLarge, "file exceeds byte limit: " + path, .len(raw));
             };
         };
     };
-    var _cl: int = std::fs::close(handle);
 
     if (not libunic::utf8::is_valid([bor]raw)) {
         report diag_error_new(DiagErrorKind::InvalidUtf8File, "file is not valid UTF-8: " + path, 0);

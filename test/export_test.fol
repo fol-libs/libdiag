@@ -88,14 +88,14 @@ pro[] test_json_escape_and_native_export(): int = {
     // Optional dump hook for external RFC 8259 validation via jq.
     var dump_dir: str = std::os::env("LIBDIAG_DUMP_EXPORTS");
     if (.len(dump_dir) > 0) {
-        var _w1: int = std::fs::write_file(dump_dir + "/diag.json", j_single);
-        var _w2: int = std::fs::write_file(dump_dir + "/report.json", j_rep);
-        var _w3: int = std::fs::write_file(dump_dir + "/report.sarif.json", sarif);
-        var _w4: int = std::fs::write_file(dump_dir + "/lsp.json", lsp1);
-        var _w5: int = std::fs::write_file(dump_dir + "/report.lsp.json", lsp_rep);
-        var _w6: int = std::fs::write_file(dump_dir + "/edge_diag.json", edge_json);
-        var _w7: int = std::fs::write_file(dump_dir + "/edge_sarif.json", edge_sarif);
-        var _w8: int = std::fs::write_file(dump_dir + "/edge_lsp.json", edge_lsp);
+        std::fs::write_file(dump_dir + "/diag.json", j_single) || panic "cannot write the dump";
+        std::fs::write_file(dump_dir + "/report.json", j_rep) || panic "cannot write the dump";
+        std::fs::write_file(dump_dir + "/report.sarif.json", sarif) || panic "cannot write the dump";
+        std::fs::write_file(dump_dir + "/lsp.json", lsp1) || panic "cannot write the dump";
+        std::fs::write_file(dump_dir + "/report.lsp.json", lsp_rep) || panic "cannot write the dump";
+        std::fs::write_file(dump_dir + "/edge_diag.json", edge_json) || panic "cannot write the dump";
+        std::fs::write_file(dump_dir + "/edge_sarif.json", edge_sarif) || panic "cannot write the dump";
+        std::fs::write_file(dump_dir + "/edge_lsp.json", edge_lsp) || panic "cannot write the dump";
     };
 
     return bad;
