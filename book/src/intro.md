@@ -1,6 +1,6 @@
 # Introduction
 
-`libdiag` is a pure-FOL (`fol 0.10.x`, `fol_model = "memo"`, `kind = "lib"`) source diagnostic renderer, Fix-It diff engine, argv snapshot builder, and RFC 8259 JSON / SARIF 2.1.0 / LSP 3.17 exporter.
+`libdiag` is a pure-FOL (`fol` 0.11.1 or newer, `fol_model = "memo"`, `kind = "lib"`) source diagnostic renderer, Fix-It diff engine, argv snapshot builder, and RFC 8259 JSON / SARIF 2.1.0 / LSP 3.17 exporter.
 
 It replaces ad-hoc `"file:line:col: message"` formatting across parsers, compilers, linters, config validators, regex engines, shells, and CLIs with a single, panic-free engine built on bundled `std`, [`libcolr@v0.1.0`](https://github.com/fol-libs/libcolr), and [`libunic@v0.1.0`](https://github.com/fol-libs/libunic).
 
