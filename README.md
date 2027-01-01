@@ -2,7 +2,7 @@
 
 A pure-FOL (`fol` 0.11.1 or newer, `fol_model = "memo"`, `kind = "lib"`) multi-file source diagnostic renderer, Fix-It diff engine, argv snapshot builder, and RFC 8259 JSON / SARIF 2.1.0 / LSP 3.17 exporter.
 
-`libdiag` depends only on bundled `std`, [`libcolr@v0.1.0`](https://github.com/fol-libs/libcolr), and [`libunic@v0.1.0`](https://github.com/fol-libs/libunic) — zero C dependencies and no executable target.
+`libdiag` depends only on bundled `std`, [`libcolr@v0.1.1`](https://github.com/fol-libs/libcolr), and [`libunic@v0.1.1`](https://github.com/fol-libs/libunic) — zero C dependencies and no executable target.
 
 ## Features
 
@@ -22,7 +22,7 @@ build.add_dep({
     alias = "libdiag",
     source = "git",
     target = "git+https://github.com/fol-libs/libdiag.git",
-    version = "tag:v0.2.0",
+    version = "tag:v0.2.1",
 });
 ```
 

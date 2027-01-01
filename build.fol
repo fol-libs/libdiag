@@ -3,7 +3,7 @@ pro[] build(): non = {
     build.require_fol({ minimum = "0.11.1" });
     build.meta({
         name = "libdiag",
-        version = "0.2.0",
+        version = "0.2.1",
         kind = "lib",
         description = "Pure-FOL multi-file, multi-span source diagnostic renderer, Fix-It engine, and JSON/SARIF/LSP exporter",
         license = "MIT",
@@ -13,13 +13,13 @@ pro[] build(): non = {
         alias = "libcolr",
         source = "git",
         target = "git+https://github.com/fol-libs/libcolr.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.1.1",
     });
     build.add_dep({
         alias = "libunic",
         source = "git",
         target = "git+https://github.com/fol-libs/libunic.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.1.1",
     });
     var graph = build.graph();
     var target = graph.standard_target();
